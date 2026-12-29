@@ -40,13 +40,14 @@ void writeScreenshots (const juce::File& folder)
     p.load (cornerD, *found[0]);
     p.getXParameter().setValueNotifyingHost (0.35f);
     p.getYParameter().setValueNotifyingHost (0.7f);
+    p.getGainParameter (cornerB).setValueNotifyingHost (p.getGainParameter (cornerB).convertTo0to1 (-6.0f));
     p.removeWithUndo (cornerD);
     save (*editor, "default");
 
     editor->setSize (MorpherEditor::minWidth, MorpherEditor::minHeight);
     save (*editor, "smallest");
 
-    editor->setSize (1100, 600);
+    editor->setSize (1100, 640);
     save (*editor, "wide");
 
     editor->setSize (MorpherEditor::defaultWidth, MorpherEditor::defaultHeight);

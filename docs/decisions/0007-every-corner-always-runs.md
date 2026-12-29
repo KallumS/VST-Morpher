@@ -6,7 +6,8 @@ A corner at 0% could be skipped to save processor time.
 
 ## Decision
 
-All four plug-ins process every block, heard or not.
+All four plug-ins process every block, heard or not, and bypassed or not
+([0016](0016-changes-while-playing-are-joined.md)).
 
 ## Consequences
 

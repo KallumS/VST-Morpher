@@ -1,18 +1,19 @@
 #pragma once
 
+#include <juce_audio_processors/juce_audio_processors.h>
 #include "HouseLookAndFeel.h"
 #include "../MorphMath.h"
 
 namespace morpher
 {
-    /** One corner's panel: what's in it, how much of it is heard, and its
-        buttons. Buttons that would do nothing aren't shown (an empty corner
+    /** One corner's panel: what's in it, how much of it is heard, its
+        gain, and its buttons. Buttons that would do nothing aren't shown (an empty corner
         has no Edit or Remove), rather than shown dimmed.
     */
     class SlotPanel final : public juce::Component
     {
     public:
-        explicit SlotPanel (int slotIndex);
+        SlotPanel (int slotIndex, juce::RangedAudioParameter& gain);
 
         struct State
         {
@@ -35,6 +36,7 @@ namespace morpher
         std::function<void()> onChoose, onEdit, onRemove;
 
         HouseButton chooseButton, editButton, removeButton;
+        HouseSlider gainSlider;
 
         const int slot;
 
@@ -42,9 +44,11 @@ namespace morpher
         juce::Array<HouseButton*> visibleButtons() const;
         int layoutButtons (juce::Rectangle<int> area, bool apply);
         juce::Rectangle<int> buttonArea (int width, int height) const;
+        juce::Rectangle<int> gainRow (int width) const;
         int textHeight (int width) const;
 
         State state;
+        juce::SliderParameterAttachment gainAttachment;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlotPanel)
     };

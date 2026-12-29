@@ -12,7 +12,8 @@ and the slowest one's, empty corners included, and tells the host its own
 delay is the slowest one's, so the host lines Morpher up with the other
 tracks. When a plug-in changes its delay, Morpher follows.
 
-Bypassed, Morpher delays the dry sound by the same amount, so it stays in time.
+Bypassed, Morpher delays the dry sound by the same amount, so it stays in
+time ([0016](0016-changes-while-playing-are-joined.md)).
 
 ## Consequences
 

@@ -17,6 +17,22 @@ namespace morpher
             return juce::jlimit (0.0f, 1.0f, text.retainCharacters ("0123456789.").getFloatValue() / 100.0f);
         }
 
+        constexpr float maxGainDb = 24.0f;
+        constexpr double maxRestoreWaitMs = 10000.0;
+
+        juce::String gainId (int slot)    { return juce::String ("gain") + cornerName (slot); }
+
+        juce::String gainText (float v, int)
+        {
+            const auto tenths = juce::roundToInt (v * 10.0f);
+            return (tenths > 0 ? "+" : "") + juce::String ((float) tenths / 10.0f, 1) + " dB";
+        }
+
+        float gainValue (const juce::String& text)
+        {
+            return juce::jlimit (-maxGainDb, maxGainDb, text.retainCharacters ("0123456789.-").getFloatValue());
+        }
+
         juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         {
             auto attributes = juce::AudioParameterFloatAttributes()
@@ -24,10 +40,23 @@ namespace morpher
                                   .withValueFromStringFunction (percentValue);
 
             // Starts at corner A, so a plug-in loaded there is heard in full (decision 0006).
-            return { std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "x", 1 }, "Morph X",
+            juce::AudioProcessorValueTreeState::ParameterLayout layout
+                   { std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "x", 1 }, "Morph X",
                                                                   juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, attributes),
                      std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "y", 1 }, "Morph Y",
                                                                   juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, attributes) };
+
+            auto gainAttributes = juce::AudioParameterFloatAttributes()
+                                      .withStringFromValueFunction (gainText)
+                                      .withValueFromStringFunction (gainValue);
+
+            for (int s = 0; s < numSlots; ++s)
+                layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { gainId (s), 1 },
+                                                                         juce::String ("Gain ") + cornerName (s),
+                                                                         juce::NormalisableRange<float> (-maxGainDb, maxGainDb, 0.1f),
+                                                                         0.0f, gainAttributes));
+
+            return layout;
         }
     }
 
@@ -41,19 +70,49 @@ namespace morpher
         yParam = parameters.getParameter ("y");
         xValue = parameters.getRawParameterValue ("x");
         yValue = parameters.getRawParameterValue ("y");
+
+        for (int s = 0; s < numSlots; ++s)
+        {
+            gainParams[(size_t) s] = parameters.getParameter (gainId (s));
+            gainValues[(size_t) s] = parameters.getRawParameterValue (gainId (s));
+        }
+
         shownX = xValue->load();
         shownY = yValue->load();
 
         juce::addDefaultFormatsToManager (formatManager);
+        startTimerHz (30);
     }
 
     MorpherProcessor::~MorpherProcessor()
     {
+        stopTimer();
         cancelPendingUpdate();
 
         for (int s = 0; s < numSlots; ++s)
             if (auto old = slots[(size_t) s].swap (nullptr))
                 old->removeListener (this);
+    }
+
+    //==========================================================================
+    MorpherProcessor::StateAccess::StateAccess (const MorpherProcessor& p) : owner (p)
+    {
+        owner.stateLock.enter();
+
+        const auto hostsAny = std::any_of (owner.slots.begin(), owner.slots.end(),
+                                           [] (const Slot& s) { return s.getInstance() != nullptr; });
+
+        if (hostsAny && ! juce::MessageManager::existsAndIsLockedByCurrentThread())
+        {
+            owner.stateLock.exit();
+            messageLock = std::make_unique<juce::MessageManagerLock>();
+            owner.stateLock.enter();
+        }
+    }
+
+    MorpherProcessor::StateAccess::~StateAccess()
+    {
+        owner.stateLock.exit();
     }
 
     //==========================================================================
@@ -70,30 +129,33 @@ namespace morpher
         preparedBlock = juce::jmax (1, maxBlockSize);
 
         dry    .setSize (numCh, preparedBlock);
+        lateDry.setSize (numCh, preparedBlock);
         mixed  .setSize (numCh, preparedBlock);
         slotOut.setSize (numCh, preparedBlock);
         weights.allocate ((size_t) (numSlots * preparedBlock), true);
-        chunkMidi.ensureSize (4096);
-        bypassDelay.prepare (numCh, (int) std::ceil (sampleRate * 2.0) + preparedBlock);
+        chunkMidi.ensureSize (midiBytes);
+        bypassDelay.prepare (numCh, (int) std::ceil (sampleRate * 2.0) + preparedBlock,
+                             juce::roundToInt (sampleRate * joinSeconds));
 
-        smoothX.reset (sampleRate, 0.02);
-        smoothY.reset (sampleRate, 0.02);
-        smoothX.setCurrentAndTargetValue (xValue->load());
-        smoothY.setCurrentAndTargetValue (yValue->load());
+        for (auto* smooth : { &smoothX, &smoothY, &bypassMix, &restoreFade })
+            smooth->reset (sampleRate, joinSeconds);
 
-        {
-            const juce::ScopedLock sl (stateLock);
+        for (auto& g : smoothGain)
+            g.reset (sampleRate, joinSeconds);
 
-            for (auto& slot : slots)
-                slot.prepare (sampleRate, preparedBlock, numCh, isNonRealtime());
-        }
+        fresh = true;
+
+        const StateAccess access (*this);
+
+        for (auto& slot : slots)
+            slot.prepare (sampleRate, preparedBlock, numCh, isNonRealtime());
 
         updateLatency();
     }
 
     void MorpherProcessor::releaseResources()
     {
-        const juce::ScopedLock sl (stateLock);
+        const StateAccess access (*this);
 
         for (auto& slot : slots)
             slot.release();
@@ -104,9 +166,8 @@ namespace morpher
         for (auto& slot : slots)
             slot.reset();
 
-        bypassDelay.reset();
-        smoothX.setCurrentAndTargetValue (xValue->load());
-        smoothY.setCurrentAndTargetValue (yValue->load());
+        // The rest is the audio thread's, which does it at its next block.
+        fresh = true;
     }
 
     void MorpherProcessor::setNonRealtime (bool isNonRealtime) noexcept
@@ -126,6 +187,29 @@ namespace morpher
     //==========================================================================
     void MorpherProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
     {
+        render (buffer, midi, false);
+    }
+
+    void MorpherProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+    {
+        render (buffer, midi, true);
+    }
+
+    void MorpherProcessor::snapToTargets()
+    {
+        smoothX.setCurrentAndTargetValue (smoothX.getTargetValue());
+        smoothY.setCurrentAndTargetValue (smoothY.getTargetValue());
+        bypassMix.setCurrentAndTargetValue (bypassMix.getTargetValue());
+        restoreFade.setCurrentAndTargetValue (restoreFade.getTargetValue());
+
+        for (auto& g : smoothGain)
+            g.setCurrentAndTargetValue (g.getTargetValue());
+
+        bypassDelay.reset();
+    }
+
+    void MorpherProcessor::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, bool bypassed)
+    {
         juce::ScopedNoDenormals noDenormals;
 
         const auto numCh = juce::jmin (getMainBusNumOutputChannels(), dry.getNumChannels(), buffer.getNumChannels());
@@ -134,10 +218,24 @@ namespace morpher
         if (preparedBlock == 0 || numCh == 0)
             return;
 
+        if (! restoring.load())
+            gaveUpWaiting = false;
+        else if (isNonRealtime())
+            waitForRestore();
+
         smoothX.setTargetValue (xValue->load (std::memory_order_relaxed));
         smoothY.setTargetValue (yValue->load (std::memory_order_relaxed));
+        bypassMix.setTargetValue (bypassed ? 1.0f : 0.0f);
+        restoreFade.setTargetValue (restoring.load() ? 0.0f : 1.0f);
+
+        for (size_t s = 0; s < numSlots; ++s)
+            smoothGain[s].setTargetValue (juce::Decibels::decibelsToGain (gainValues[s]->load (std::memory_order_relaxed)));
+
+        if (fresh.exchange (false))
+            snapToTargets();
 
         auto* host = getPlayHead();
+        const auto latency = getLatencySamples();
 
         // A host may send more than it promised; take it in pieces we can hold.
         for (int start = 0; start < total; start += preparedBlock)
@@ -153,14 +251,23 @@ namespace morpher
             }
 
             for (int ch = 0; ch < numCh; ++ch)
-                dry.copyFrom (ch, 0, buffer, ch, start, num);
+            {
+                dry    .copyFrom (ch, 0, buffer, ch, start, num);
+                lateDry.copyFrom (ch, 0, buffer, ch, start, num);
+            }
+
+            // The dry sound is always kept in time with the plug-ins, and the
+            // plug-ins always run, bypassed or not. So either can take over
+            // from the other at any moment, with no gap, nothing old left in
+            // a delay, and no note left hanging (decision 0016).
+            bypassDelay.process (lateDry, 0, num, latency);
 
             for (int i = 0; i < num; ++i)
             {
                 const auto w = weightsAt (smoothX.getNextValue(), smoothY.getNextValue());
 
                 for (int s = 0; s < numSlots; ++s)
-                    weights[s * preparedBlock + i] = w[(size_t) s];
+                    weights[s * preparedBlock + i] = w[(size_t) s] * smoothGain[(size_t) s].getNextValue();
             }
 
             mixed.clear();
@@ -181,8 +288,25 @@ namespace morpher
                                                                   slotOut.getReadPointer (ch), w, num);
             }
 
-            for (int ch = 0; ch < numCh; ++ch)
-                buffer.copyFrom (ch, start, mixed, ch, 0, num);
+            restoreFade.applyGain (mixed, num);
+
+            if (bypassMix.isSmoothing())
+            {
+                for (int i = 0; i < num; ++i)
+                {
+                    const auto b = bypassMix.getNextValue();
+
+                    for (int ch = 0; ch < numCh; ++ch)
+                        buffer.setSample (ch, start + i, mixed.getSample (ch, i) * (1.0f - b) + lateDry.getSample (ch, i) * b);
+                }
+            }
+            else
+            {
+                const auto& heard = bypassed ? lateDry : mixed;
+
+                for (int ch = 0; ch < numCh; ++ch)
+                    buffer.copyFrom (ch, start, heard, ch, 0, num);
+            }
         }
 
         for (int ch = numCh; ch < buffer.getNumChannels(); ++ch)
@@ -190,12 +314,6 @@ namespace morpher
 
         shownX.store (smoothX.getCurrentValue(), std::memory_order_relaxed);
         shownY.store (smoothY.getCurrentValue(), std::memory_order_relaxed);
-    }
-
-    void MorpherProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
-    {
-        // Bypassed, the dry sound keeps the same delay, so it stays in time.
-        bypassDelay.process (buffer, 0, buffer.getNumSamples(), getLatencySamples());
     }
 
     //==========================================================================
@@ -250,27 +368,34 @@ namespace morpher
         if (details.nonParameterStateChanged || details.programChanged)
             stateDirty = true;
 
-        triggerAsyncUpdate();
+        wakeMessageThread();
     }
 
     void MorpherProcessor::audioProcessorParameterChanged (AudioProcessor*, int, float)
     {
         // A hosted plug-in's settings changed, so the project has unsaved changes.
-        if (! stateDirty.exchange (true))
+        stateDirty = true;
+        wakeMessageThread();
+    }
+
+    void MorpherProcessor::wakeMessageThread()
+    {
+        // A hosted plug-in can say so from the audio thread, where posting a
+        // message could allocate or call the system. There, the flag is
+        // enough: the timer finds it.
+        if (juce::MessageManager::existsAndIsCurrentThread())
             triggerAsyncUpdate();
+    }
+
+    void MorpherProcessor::timerCallback()
+    {
+        if (latencyDirty.load() || stateDirty.load())
+            handleAsyncUpdate();
     }
 
     void MorpherProcessor::handleAsyncUpdate()
     {
-        std::unique_ptr<juce::XmlElement> toApply;
-
-        {
-            const juce::ScopedLock sl (stateLock);
-            toApply = std::move (pendingState);
-        }
-
-        if (toApply != nullptr)
-            applyState (*toApply);
+        applyPendingState();
 
         if (latencyDirty.exchange (false))
             updateLatency();
@@ -347,6 +472,7 @@ namespace morpher
 
     std::unique_ptr<juce::AudioPluginInstance> MorpherProcessor::takeOut (int s, std::unique_ptr<juce::AudioPluginInstance> next)
     {
+        forgetUndo (s);
         slotListeners.call ([s] (SlotListener& l) { l.slotWillChange (s); });
 
         if (next != nullptr)
@@ -385,6 +511,7 @@ namespace morpher
         {
             if (state != nullptr && slotInfo.description.isDuplicateOf (wanted))
             {
+                forgetUndo (s);
                 current->setStateInformation (state->getData(), (int) state->getSize());
                 return {};
             }
@@ -407,12 +534,13 @@ namespace morpher
         {
             if (keepIfMissing)
             {
-                takeOut (s, nullptr).reset();
+                auto old = takeOut (s, nullptr);
                 slotInfo.status      = SlotStatus::missing;
                 slotInfo.description = wanted;
                 slotInfo.keptState   = state != nullptr ? *state : juce::MemoryBlock();
                 slotInfo.problem     = error;
                 updateLatency();
+                slots[(size_t) s].discard (std::move (old));
             }
 
             return "Couldn't open " + name + ". Check that it's a 64-bit VST3 plug-in and that it opens on its own in your DAW.";
@@ -427,14 +555,16 @@ namespace morpher
         if (loaded.name.isEmpty())
             loaded.name = instance->getName();
 
-        takeOut (s, std::move (instance)).reset();
+        auto old = takeOut (s, std::move (instance));
 
         slotInfo.status      = SlotStatus::loaded;
         slotInfo.description = loaded;
         slotInfo.keptState.reset();
         slotInfo.problem.clear();
 
+        // Line the corners up before letting the old one go, which can take a while.
         updateLatency();
+        slots[(size_t) s].discard (std::move (old));
         return {};
     }
 
@@ -452,9 +582,10 @@ namespace morpher
 
     void MorpherProcessor::removeUnlocked (int s)
     {
-        takeOut (s, nullptr).reset();
+        auto old = takeOut (s, nullptr);
         info[(size_t) s] = {};
         updateLatency();
+        slots[(size_t) s].discard (std::move (old));
     }
 
     SlotContents MorpherProcessor::capture (int s) const
@@ -507,7 +638,7 @@ namespace morpher
             setNotice ({ error, true, {}, {} });
         else if (before.hasPlugin)
             setNotice ({ "Replaced " + before.description.name + " in " + cornerName (s) + " with " + getPluginName (s) + ".",
-                         false, "Undo", [this, s, before] { restore (s, before); } });
+                         false, "Undo", [this, s, before] { restore (s, before); }, s });
 
         return error;
     }
@@ -521,7 +652,7 @@ namespace morpher
 
         remove (s);
         setNotice ({ "Removed " + before.description.name + " from " + cornerName (s) + ".",
-                     false, "Undo", [this, s, before] { restore (s, before); } });
+                     false, "Undo", [this, s, before] { restore (s, before); }, s });
     }
 
     //==========================================================================
@@ -543,6 +674,12 @@ namespace morpher
     {
         notice = {};
         changes.sendChangeMessage();
+    }
+
+    void MorpherProcessor::forgetUndo (int s)
+    {
+        if (notice.slot == s)
+            dismissNotice();
     }
 
     void MorpherProcessor::slotsChanged()
@@ -584,17 +721,27 @@ namespace morpher
 
     void MorpherProcessor::getStateInformation (juce::MemoryBlock& dest)
     {
-        std::unique_ptr<juce::XmlElement> xml;
-
+        // A state not yet applied is still the state: never save over it with less.
+        auto pending = [this]
         {
             const juce::ScopedLock sl (stateLock);
+            return pendingState;
+        };
 
-            // A state not yet applied is still the state: never save over it with less.
-            xml = pendingState != nullptr ? std::make_unique<juce::XmlElement> (*pendingState)
-                                          : createStateXml();
+        // Looked at first without the message thread, which may be busy applying it.
+        if (auto state = pending())
+        {
+            copyXmlToBinary (*state, dest);
+            return;
         }
 
-        copyXmlToBinary (*xml, dest);
+        const StateAccess access (*this);
+        const auto state = pending();
+
+        if (state != nullptr)
+            copyXmlToBinary (*state, dest);
+        else
+            copyXmlToBinary (*createStateXml(), dest);
     }
 
     void MorpherProcessor::setStateInformation (const void* data, int size)
@@ -604,24 +751,67 @@ namespace morpher
         if (xml == nullptr || ! xml->hasTagName ("MORPHER"))
             return;
 
-        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
-        {
-            {
-                const juce::ScopedLock sl (stateLock);
-                pendingState.reset();
-            }
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        const auto onMessageThread = mm != nullptr && mm->isThisTheMessageThread();
 
-            applyState (*xml);
-            return;
-        }
-
-        // Plug-ins can only be opened on the message thread.
         {
             const juce::ScopedLock sl (stateLock);
             pendingState = std::move (xml);
+
+            if (! onMessageThread)
+            {
+                // Until it's applied, what the corners hold isn't the project:
+                // keep it from being heard.
+                restored.reset();
+                restoring = true;
+            }
         }
 
-        triggerAsyncUpdate();
+        // Plug-ins can only be opened on the message thread.
+        if (onMessageThread)
+            applyPendingState();
+        else
+            triggerAsyncUpdate();
+    }
+
+    void MorpherProcessor::applyPendingState()
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        std::shared_ptr<const juce::XmlElement> toApply;
+
+        {
+            const juce::ScopedLock sl (stateLock);
+            toApply = pendingState;
+        }
+
+        if (toApply == nullptr)
+            return;
+
+        applyState (*toApply);
+
+        const juce::ScopedLock sl (stateLock);
+
+        // Another may have arrived meanwhile, with its own update on the way.
+        if (pendingState == toApply)
+        {
+            pendingState.reset();
+            restoring = false;
+            restored.signal();
+        }
+    }
+
+    void MorpherProcessor::waitForRestore()
+    {
+        // Rendering offline, silence would be written into the file, so wait
+        // for the plug-ins. Not for ever: the host's message thread may itself
+        // be waiting for this render.
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
+            applyPendingState();
+        else if (! gaveUpWaiting)
+            gaveUpWaiting = ! restored.wait (maxRestoreWaitMs);
+
+        if (! restoring.load())
+            fresh = true;
     }
 
     void MorpherProcessor::applyState (const juce::XmlElement& xml)
@@ -630,6 +820,10 @@ namespace morpher
 
         if (auto* params = xml.getChildByName (parameters.state.getType()))
             parameters.replaceState (juce::ValueTree::fromXml (*params));
+
+        // The whole project is replaced, so an earlier Undo belongs to another one.
+        if (notice.slot >= 0)
+            dismissNotice();
 
         juce::StringArray missing;
 

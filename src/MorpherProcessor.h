@@ -16,6 +16,9 @@ namespace morpher
         bool isWarning = false;
         juce::String actionName;          // "Undo", or empty for none
         std::function<void()> action;
+        int slot = -1;                   // the corner the action changes, or -1. If that corner
+                                         // changes some other way, the message goes: its Undo
+                                         // would overwrite what's there now.
     };
 
     /** What a corner holds, as far as saving and Undo are concerned. */
@@ -28,7 +31,8 @@ namespace morpher
 
     class MorpherProcessor final : public juce::AudioProcessor,
                                    private juce::AudioProcessorListener,
-                                   private juce::AsyncUpdater
+                                   private juce::AsyncUpdater,
+                                   private juce::Timer
     {
     public:
         MorpherProcessor();
@@ -68,6 +72,10 @@ namespace morpher
         // The pad. Both run 0 to 1; y = 1 is the top (decision 0006).
         juce::RangedAudioParameter& getXParameter() const   { return *xParam; }
         juce::RangedAudioParameter& getYParameter() const   { return *yParam; }
+
+        /** A corner's gain in dB, -24 to +24. It belongs to the corner, not to the
+            plug-in in it (decision 0015). */
+        juce::RangedAudioParameter& getGainParameter (int slot) const   { return *gainParams[(size_t) slot]; }
 
         /** Where the sound is now, after smoothing, for drawing. */
         float getCurrentX() const noexcept                  { return shownX.load(); }
@@ -141,6 +149,31 @@ namespace morpher
         std::unique_ptr<juce::AudioPluginInstance> takeOut (int slot, std::unique_ptr<juce::AudioPluginInstance> next);
         SlotContents captureUnlocked (int slot) const;
         void applyState (const juce::XmlElement&);
+        void applyPendingState();
+        void waitForRestore();
+        void forgetUndo (int slot);
+        void render (juce::AudioBuffer<float>&, const juce::MidiBuffer&, bool bypassed);
+        void snapToTargets();
+
+        /** Holds stateLock, for anything that may call a hosted plug-in.
+
+            A hosted VST3 takes the message thread's lock when it's saved or
+            prepared. The message thread takes stateLock to load a plug-in, so
+            off the message thread its lock must come first: the other way
+            round, each waits for the other for ever.
+        */
+        class StateAccess
+        {
+        public:
+            explicit StateAccess (const MorpherProcessor&);
+            ~StateAccess();
+
+        private:
+            const MorpherProcessor& owner;
+            std::unique_ptr<juce::MessageManagerLock> messageLock;
+
+            JUCE_DECLARE_NON_COPYABLE (StateAccess)
+        };
         std::unique_ptr<juce::XmlElement> createStateXml();
         void updateLatency();
         void slotsChanged();
@@ -151,10 +184,13 @@ namespace morpher
         void audioProcessorChanged (AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails&) override;
         void audioProcessorParameterChanged (AudioProcessor*, int, float) override;
         void handleAsyncUpdate() override;
+        void timerCallback() override;
+        void wakeMessageThread();
 
         juce::AudioProcessorValueTreeState parameters;
         juce::RangedAudioParameter* xParam = nullptr;
         juce::RangedAudioParameter* yParam = nullptr;
+        std::array<juce::RangedAudioParameter*, numSlots> gainParams {};
 
         juce::AudioPluginFormatManager formatManager;
 
@@ -165,11 +201,21 @@ namespace morpher
         // host saving from another thread never sees one half-swapped. The
         // audio thread never takes it.
         juce::CriticalSection stateLock;
-        std::unique_ptr<juce::XmlElement> pendingState;   // set off the message thread, applied on it
+
+        // A state waiting for the message thread, kept until it's fully
+        // applied: until then it, not the corners, is what a save must save.
+        std::shared_ptr<const juce::XmlElement> pendingState;
+        std::atomic<bool> restoring { false };            // one set off the message thread is waiting
+        juce::WaitableEvent restored { true };
 
         // Audio thread.
         juce::SmoothedValue<float> smoothX, smoothY;
-        juce::AudioBuffer<float> dry, mixed, slotOut;
+        std::array<juce::SmoothedValue<float>, numSlots> smoothGain;
+        juce::SmoothedValue<float> bypassMix;     // 0 the plug-ins, 1 the dry sound
+        juce::SmoothedValue<float> restoreFade;   // 0 while a state is waiting to be applied
+        std::atomic<bool> fresh { true };         // nothing heard yet: start at the targets, don't glide
+        bool gaveUpWaiting = false;
+        juce::AudioBuffer<float> dry, lateDry, mixed, slotOut;
         juce::HeapBlock<float> weights;
         juce::MidiBuffer chunkMidi;
         DelayLine bypassDelay;
@@ -183,6 +229,7 @@ namespace morpher
 
         std::atomic<float>* xValue = nullptr;
         std::atomic<float>* yValue = nullptr;
+        std::array<std::atomic<float>*, numSlots> gainValues {};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MorpherProcessor)
     };

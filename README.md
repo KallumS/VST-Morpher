@@ -12,7 +12,9 @@ more of it; automate the square to move between four sounds over a song.
    in the usual VST3 folders are listed; **Choose File…** finds one anywhere.
 2. Drag the handle on the square. Each corner's share shows by its letter and
    in its panel. The arrow keys move it too (Shift for small steps).
-3. **Edit** opens a plug-in's own window. **Replace…** and **Remove** can be
+3. Match plug-ins of different levels with each corner's **Gain**, -24 to
+   +24 dB. Double-click it for 0 dB.
+4. **Edit** opens a plug-in's own window. **Replace…** and **Remove** can be
    undone from the message at the top.
 
 Good to know:
@@ -24,7 +26,10 @@ Good to know:
   your DAW its delay.
 - All four plug-ins run all the time, heard or not, so tails and timing are
   right as you move. Morpher costs what its four plug-ins cost together.
-- The DAW can automate the square as **Morph X** and **Morph Y**.
+- The DAW can automate the square as **Morph X** and **Morph Y**, and the
+  gains as **Gain A** to **Gain D**.
+- Bypassed, the plug-ins keep running, so turning bypass on or off is smooth.
+  It doesn't save processor time.
 - **View → Text Size** makes everything larger, up to 200% (Cmd+= and Cmd+-).
 - If a project opens without one of its plug-ins, the corner keeps its
   settings until the plug-in is back.
@@ -36,13 +41,11 @@ their settings ([why](docs/decisions/0003-the-morph-mixes-sound-not-settings.md)
 
 ## Download
 
-Each push builds and tests Morpher for Windows and Linux, and validates it
-with pluginval: download the plug-ins from the **Build and test** run's
-artifacts on GitHub. The workflow has a macOS job too (Apple silicon and
-Intel), but GitHub has been cancelling it before it starts, which usually
-means macOS runners aren't available to the account; until then, build it on
-a Mac (below). A Mac build isn't signed or notarised; if macOS refuses it,
-run `xattr -dr com.apple.quarantine` on the plug-in.
+Each push builds and tests Morpher for macOS (Apple silicon and Intel),
+Windows and Linux, and validates the VST3 with pluginval: download the
+plug-ins from the **Build and test** run's artifacts on GitHub. The Mac build
+isn't signed or notarised; if macOS refuses it, run
+`xattr -dr com.apple.quarantine` on the plug-in.
 
 Put `Morpher.vst3` in your VST3 folder, `Morpher.clap` in your CLAP folder,
 and on a Mac `Morpher.component` in `~/Library/Audio/Plug-Ins/Components`.

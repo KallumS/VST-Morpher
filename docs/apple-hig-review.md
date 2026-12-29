@@ -21,7 +21,7 @@ this says so rather than counting it as met.
 | **Contrast** | Every line of text 7:1 or more; edges you grab 3:1 or more (see [COLOUR.md](COLOUR.md)). |
 | **More than colour alone** | A chosen button also has an ink bar under its label; every corner's share is a number as well as a bar; warnings are worded. |
 | **The keyboard alone** | Tab moves between controls, Space or Return presses one, a near-white ring shows where you are; arrow keys move the pad (Shift for small steps); Esc lets go. |
-| **Screen readers** | The window, each corner ("Corner A: Pro-Q 3, level 46%"), each button and the pad, as two sliders, have names. New messages are announced. |
+| **Screen readers** | The window, each corner ("Corner A: Pro-Q 3, level 46%"), each button, each gain and the pad, as two sliders, have names. New messages are announced. |
 | **Layout** | The message at the top; each corner's panel by its corner; buttons wrap rather than run off; nothing overlaps at any size. |
 | **Avoid time-outs** | A message stays until **Dismiss**, or a newer one replaces it. |
 | **Mistakes cheap** | **Undo** after Remove or Replace; a plug-in that can't be found is kept with its settings. |
@@ -267,11 +267,11 @@ moved to the bottom; corner A's weight wrong; buttons that never wrap.
 | INC-22 | Prepare for other languages and regions (date, time, number formats) | not applicable | English only |
 | INC-24 | Check what colours mean in each locale you localise for | not applicable | English only |
 | LAY-01 | Most important items at the top and leading edge | met | The message at the top, then A and B |
-| LAY-02 | Align for scanning; indent to show subordination | met | Each panel: name, what it is, its share, its buttons |
+| LAY-02 | Align for scanning; indent to show subordination | met | Each panel: name, what it is, its share, its gain, its buttons |
 | LAY-03 | Group related items with space, containers or separators | met | Each corner in its own panel |
 | LAY-04 | Progressive disclosure | met | A corner's buttons appear only when they'd do something |
 | LAY-05 | Make controls look distinct from content | met | The pad on its own dark ground, apart from the controls |
-| LAY-07 | Adapt to window sizes, aspects and displays; respect margins | met | Tested from the smallest window, 480×560, to 1400×900, at 100% to 200% |
+| LAY-07 | Adapt to window sizes, aspects and displays; respect margins | met | Tested from the smallest window, 480×640, to 1400×900, at 100% to 200% |
 | LAY-08 | Text growth: wrap instead of crop | met | Buttons and messages wrap |
 | LAY-09 | Test the largest and smallest layouts | met | Tested: empty, loaded, missing, with and without a message, every size |
 | LAY-10 | Scale background art to fill without changing its aspect ratio | not applicable | No art |
@@ -282,7 +282,7 @@ moved to the bottom; corner A's weight wrong; buttons that never wrap.
 | LAY-15 | Respect safe areas | not applicable | Hosted window |
 | LAY-16 | (macOS) No controls or critical information at the window's bottom edge | partly | The message is at the top; C's and D's buttons sit by their corners, 16 pt above the bottom edge ([0013](decisions/0013-panels-beside-their-corners.md)) |
 | LAY-19 | (tvOS) Even spacing in grids | met | One gap |
-| LAY-20 | (visionOS) Allow resizing; a min and max size stop overlap, but don't use them to block resizing | met | Resizable; smallest 480×560, grown with the text |
+| LAY-20 | (visionOS) Allow resizing; a min and max size stop overlap, but don't use them to block resizing | met | Resizable; smallest 480×640, grown with the text |
 | LAY-21 | (visionOS) Centre content in very large windows | met | The pad grows to fill |
 | MAT-02 | Over bright content, put about a 35% dark dimming layer behind clear-glass controls | met | No text over graphics |
 | MAT-03 | Pick materials by meaning, not by the tint they give | met | Colours by role |

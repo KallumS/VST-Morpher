@@ -36,8 +36,8 @@ namespace morpher
         void setTextSize (int percent);
         float getScale() const noexcept           { return (float) textSize / 100.0f; }
 
-        static constexpr int defaultWidth = 600, defaultHeight = 620;   // points at 100%
-        static constexpr int minWidth = 480, minHeight = 560;
+        static constexpr int defaultWidth = 600, defaultHeight = 700;   // points at 100%
+        static constexpr int minWidth = 480, minHeight = 640;
         static constexpr int wideFrom = 980;    // from here, the panels go beside the pad rather than above and below
 
         //==========================================================================

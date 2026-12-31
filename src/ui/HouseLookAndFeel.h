@@ -35,6 +35,10 @@ namespace morpher
         void drawScrollbar (juce::Graphics&, juce::ScrollBar&, int x, int y, int w, int h, bool vertical,
                             int thumbStart, int thumbSize, bool mouseOver, bool mouseDown) override;
 
+        int getSliderThumbRadius (juce::Slider&) override;
+        void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float sliderPos, float minSliderPos,
+                               float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
+
         void drawCornerResizer (juce::Graphics&, int w, int h, bool mouseOver, bool dragging) override;
 
         /** Breaks a tooltip into lines of about 64 characters. */
@@ -56,5 +60,24 @@ namespace morpher
 
         /** The width that fits the label, at least a square. */
         int getIdealWidth();
+    };
+
+    /** A slider that runs both ways from a middle value, marked by a tick. The
+        arrow keys move it by a step (a tenth of one with Shift), Esc lets go
+        of the keyboard, and a double-click or Delete puts it back.
+    */
+    class HouseSlider final : public juce::Slider
+    {
+    public:
+        HouseSlider();
+
+        void setTip (const juce::String&);
+        bool keyPressed (const juce::KeyPress&) override;
+        void focusGained (FocusChangeType) override    { repaint(); }
+        void focusLost (FocusChangeType) override      { repaint(); }
+
+        double middle = 0.0, keyStep = 1.0;
+
+        static constexpr int thumbDiameter = 16;
     };
 }

@@ -13,6 +13,8 @@ and make mistakes cheap. Removing or replacing a plug-in loses its settings.
 - After **Remove** or **Replace…**, the message has an **Undo** that puts the
   plug-in back with its settings.
 - Loading into an empty corner says nothing: Remove undoes it.
+- If the corner, or the whole project, then changes some other way, the message
+  goes: its Undo would overwrite what's there now.
 
 ## Consequences
 

@@ -1,6 +1,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "MorpherProcessor.h"
 
+#include <thread>
+
 using namespace morpher;
 
 /** Loads the test plug-in (out = in * gain, delayed by latency) into
@@ -101,6 +103,41 @@ struct ProcessorTests final : juce::UnitTest
         expect (p.setBusesLayout (layout));
         p.setRateAndBufferSizeDetails (rate, block);
         p.prepareToPlay (rate, block);
+    }
+
+    /** Runs constant input through and returns everything that came out on the left. */
+    static std::vector<float> run (MorpherProcessor& p, float input, int blocks, bool bypassed = false)
+    {
+        std::vector<float> out;
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                juce::FloatVectorOperations::fill (buffer.getWritePointer (ch), input, block);
+
+            bypassed ? p.processBlockBypassed (buffer, midi) : p.processBlock (buffer, midi);
+            out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + block);
+        }
+
+        return out;
+    }
+
+    static float lowest (const std::vector<float>& v)     { return *std::min_element (v.begin(), v.end()); }
+    static float highest (const std::vector<float>& v)    { return *std::max_element (v.begin(), v.end()); }
+
+    static float biggestStep (const std::vector<float>& v)
+    {
+        float most = 0.0f;
+        for (size_t i = 1; i < v.size(); ++i)
+            most = juce::jmax (most, std::abs (v[i] - v[i - 1]));
+        return most;
+    }
+
+    static void setGain (MorpherProcessor& p, int slot, float db)
+    {
+        p.getGainParameter (slot).setValueNotifyingHost (p.getGainParameter (slot).convertTo0to1 (db));
     }
 
     void runTest() override
@@ -339,6 +376,286 @@ struct ProcessorTests final : juce::UnitTest
             expectEquals (p.getYParameter().getName (64), juce::String ("Morph Y"));
             expectEquals (p.getXParameter().getText (0.25f, 16), juce::String ("25%"));
             expect (p.getXParameter().isAutomatable());
+        }
+
+        beginTest ("Bypass on and off while playing: no gap, nothing old, no click");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            loadTest (p, cornerA, 0.5f, 2000);
+            run (p, 1.0f, 60);
+
+            const auto on = run (p, 1.0f, 40, true);
+            expect (lowest (on) > 0.499f, "bypassing left a gap");
+            expectWithinAbsoluteError (on.back(), 1.0f, 1.0e-5f);
+            expect (biggestStep (on) < 0.01f, "bypassing clicked");
+
+            const auto off = run (p, 1.0f, 40);
+            expect (lowest (off) > 0.499f && highest (off) < 1.001f, "the way back left a gap");
+            expect (biggestStep (off) < 0.01f, "the way back clicked");
+
+            // A different sound while bypassed: coming back mustn't replay the one before.
+            run (p, 0.8f, 60);
+            run (p, 0.2f, 60, true);
+            expect (highest (run (p, 0.2f, 40)) < 0.201f, "the sound from before the bypass came back");
+            run (p, 0.8f, 60);
+            run (p, 0.2f, 60);
+            expect (highest (run (p, 0.2f, 40, true)) < 0.201f, "an old sound came out of the bypass");
+        }
+
+        beginTest ("Swapping plug-ins while playing: never a gap or the unprocessed sound");
+        {
+            // A copy elsewhere, so it counts as a different plug-in.
+            const auto folder = juce::File::createTempFile ("morpher-test");
+            const auto copy = folder.getChildFile ("Other.vst3");
+            const juce::File original (MORPHER_TEST_PLUGIN);
+            folder.createDirectory();
+            expect (original.isDirectory() ? original.copyDirectoryTo (copy) : original.copyFileTo (copy));
+
+            {
+                MorpherProcessor p;
+                prepare (p);
+                loadTest (p, cornerA, 0.5f, 0);
+                loadTest (p, cornerB, 0.5f, 2000);      // so A is held back by 2000
+
+                const auto first = testPlugin (p);
+                const auto others = p.findPluginsIn (copy);
+                expectEquals (others.size(), 1);
+                const auto state = p.capture (cornerA).state;
+                run (p, 1.0f, 60);
+
+                std::atomic<bool> stop { false };
+                std::vector<float> heard;
+                std::thread audio ([&]
+                {
+                    while (! stop)
+                    {
+                        const auto out = run (p, 1.0f, 1);
+                        heard.insert (heard.end(), out.begin(), out.end());
+                        std::this_thread::sleep_for (std::chrono::microseconds (100));
+                    }
+                });
+
+                for (int i = 0; i < 30 && ! others.isEmpty(); ++i)
+                {
+                    p.load (cornerA, i % 2 == 0 ? *others[0] : first, &state);
+                    juce::Thread::sleep (5);
+                }
+
+                stop = true;
+                audio.join();
+
+                // A block that lands on the very instant of a swap may dip, but only smoothly.
+                expect (highest (heard) < 0.51f, "the unprocessed sound got out: " + juce::String (highest (heard)));
+                expect (biggestStep (heard) < 0.01f, "a swap clicked: " + juce::String (biggestStep (heard)));
+
+                int silent = 0;
+                for (auto v : heard)
+                    silent += std::abs (v) < 1.0e-4f;
+                expect (silent < 1000, "swaps left gaps: " + juce::String (silent) + " silent samples");
+            }
+
+            folder.deleteRecursively();
+        }
+
+        beginTest ("A plug-in changing its latency while playing doesn't click");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            loadTest (p, cornerB, 1.0f, 500);
+            moveTo (p, 0.0f, 1.0f);
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            std::vector<float> out;
+            int n = 0;
+
+            for (int b = 0; b < 120; ++b)
+            {
+                if (b == 60)
+                    for (auto* param : p.getInstance (cornerB)->getParameters())
+                        if (param->getName (32) == "Latency")
+                        {
+                            param->setValueNotifyingHost (900.0f / 4000.0f);
+                            pump();
+                        }
+
+                for (int i = 0; i < block; ++i, ++n)
+                    for (int ch = 0; ch < 2; ++ch)
+                        buffer.setSample (ch, i, (float) std::sin (n * juce::MathConstants<double>::twoPi * 100.0 / rate));
+
+                p.processBlock (buffer, midi);
+                if (b >= 20)
+                    out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + block);
+            }
+
+            expectEquals (p.getLatencySamples(), 900);
+            expect (biggestStep (out) < 0.03f, juce::String (biggestStep (out)));     // the sine itself steps 0.013
+        }
+
+        beginTest ("A project reopened off the message thread is silent until it's ready, never wrong");
+        {
+            juce::MemoryBlock saved;
+
+            {
+                MorpherProcessor p;
+                prepare (p);
+                loadTest (p, cornerA, 0.5f, 0);
+                p.getStateInformation (saved);
+            }
+
+            {
+                MorpherProcessor p;
+                prepare (p);
+                std::thread ([&] { p.setStateInformation (saved.getData(), (int) saved.getSize()); }).join();
+                expectEquals (highest (run (p, 1.0f, 10)), 0.0f, "the unprocessed sound got out");
+
+                juce::MemoryBlock again;
+                p.getStateInformation (again);
+                expect (again == saved, "saved before it's ready, it's saved as it was");
+
+                pump();
+                expectWithinAbsoluteError (settle (p), 0.5f, 1.0e-5f);
+            }
+
+            {
+                // Rendering offline from another thread, right after: it waits.
+                MorpherProcessor p;
+                p.setNonRealtime (true);
+                prepare (p);
+                std::vector<float> out;
+                std::atomic<bool> done { false };
+                std::thread render ([&]
+                {
+                    p.setStateInformation (saved.getData(), (int) saved.getSize());
+                    out = run (p, 1.0f, 10);
+                    done = true;
+                });
+
+                while (! done)
+                    pump();
+
+                render.join();
+                expectWithinAbsoluteError (out.front(), 0.5f, 1.0e-5f, "from the first sample");
+                expectWithinAbsoluteError (lowest (out), 0.5f, 1.0e-5f);
+                expectWithinAbsoluteError (highest (out), 0.5f, 1.0e-5f);
+            }
+        }
+
+        beginTest ("Saving and preparing on another thread while plug-ins load doesn't lock up");
+        {
+            // On the heap and never freed if it does lock up, so that fails rather than hangs.
+            struct Shared { MorpherProcessor p; std::atomic<bool> stop { false }; std::atomic<int> saves { 0 }; };
+            auto shared = std::make_shared<Shared>();
+            prepare (shared->p);
+            const auto d = testPlugin (shared->p);
+            shared->p.load (cornerA, d);
+
+            std::atomic<bool> finished { false };
+            std::thread watchdog ([&]
+            {
+                for (int i = 0; i < 300 && ! finished; ++i)
+                    std::this_thread::sleep_for (std::chrono::milliseconds (100));
+
+                if (! finished)
+                {
+                    std::fputs ("FAILED: saving while loading locked up\n", stdout);
+                    std::fflush (stdout);
+                    std::_Exit (1);
+                }
+            });
+
+            std::atomic<bool> stopped { false };
+            std::thread saver ([shared, &stopped]
+            {
+                while (! shared->stop)
+                {
+                    juce::MemoryBlock m;
+                    shared->p.getStateInformation (m);
+
+                    if (++shared->saves % 5 == 0)
+                        shared->p.prepareToPlay (rate, block);
+                }
+
+                stopped = true;
+            });
+
+            for (int i = 0; i < 40; ++i)
+            {
+                shared->p.remove (cornerB);
+                shared->p.load (cornerB, d);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+            }
+
+            shared->stop = true;
+
+            while (! stopped)
+                pump();
+
+            saver.join();
+            finished = true;
+            watchdog.join();
+            expect (shared->saves > 0);
+        }
+
+        beginTest ("Undo goes when its corner, or the whole project, changes some other way");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            const auto d = testPlugin (p);
+            juce::MemoryBlock emptyProject;
+            p.getStateInformation (emptyProject);
+
+            p.load (cornerA, d);
+            p.removeWithUndo (cornerA);
+            p.loadWithUndo (cornerB, d);
+            expectEquals (p.getNotice().actionName, juce::String ("Undo"), "another corner leaves it alone");
+            p.loadWithUndo (cornerA, d);
+            expect (p.getNotice().text.isEmpty(), "Undo would have replaced the new plug-in");
+
+            p.removeWithUndo (cornerA);
+            p.setStateInformation (emptyProject.getData(), (int) emptyProject.getSize());
+            expect (p.getNotice().text.isEmpty(), "Undo would have put it in another project");
+        }
+
+        beginTest ("Each corner has its own gain, smoothed, saved, and 0 dB in older projects");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            loadTest (p, cornerA, 0.5f, 0);
+            juce::MemoryBlock older;
+            p.getStateInformation (older);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (older.getData(), (int) older.getSize());
+            auto* params = xml->getChildByName ("PARAMETERS");
+            expect (params != nullptr);
+
+            for (int s = 0; s < numSlots; ++s)
+                if (auto* child = params->getChildByAttribute ("id", juce::String ("gain") + cornerName (s)))
+                    params->removeChildElement (child, true);
+
+            juce::AudioProcessor::copyXmlToBinary (*xml, older);
+
+            run (p, 1.0f, 20);
+            setGain (p, cornerA, 6.0f);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "a change of gain clicked");
+            expectWithinAbsoluteError (settle (p), 0.5f * juce::Decibels::decibelsToGain (6.0f), 1.0e-4f);
+
+            moveTo (p, 1.0f, 1.0f);
+            expectWithinAbsoluteError (settle (p), 1.0f, 1.0e-5f, "B is untouched");
+            setGain (p, cornerB, -12.0f);
+            expectWithinAbsoluteError (settle (p), juce::Decibels::decibelsToGain (-12.0f), 1.0e-4f, "an empty corner has one too");
+            expectWithinAbsoluteError (run (p, 1.0f, 20, true).back(), 1.0f, 1.0e-5f, "bypassed, it's not heard");
+
+            juce::MemoryBlock saved;
+            p.getStateInformation (saved);
+            MorpherProcessor q;
+            q.setStateInformation (saved.getData(), (int) saved.getSize());
+            expectEquals (q.getGainParameter (cornerA).getCurrentValueAsText(), juce::String ("+6.0 dB"));
+            expectEquals (q.getGainParameter (cornerB).getCurrentValueAsText(), juce::String ("-12.0 dB"));
+
+            q.setStateInformation (older.getData(), (int) older.getSize());
+            expectEquals (q.getGainParameter (cornerA).getCurrentValueAsText(), juce::String ("0.0 dB"));
+            expect (q.getGainParameter (cornerA).isAutomatable());
+            expectEquals (q.getGainParameter (cornerD).getName (64), juce::String ("Gain D"));
         }
     }
 };

@@ -15,14 +15,22 @@ namespace morpher
         String ellipsis()   { return String (CharPointer_UTF8 ("\xe2\x80\xa6")); }
     }
 
-    SlotPanel::SlotPanel (int slotIndex)
-        : slot (slotIndex)
+    SlotPanel::SlotPanel (int slotIndex, RangedAudioParameter& gain)
+        : slot (slotIndex),
+          gainAttachment (gain, gainSlider)
     {
         const String corner (cornerName (slot));
 
         chooseButton.setTip ("Choose a VST3 plug-in for corner " + corner + ".");
         editButton  .setTip ("Show or hide the plug-in's own window.");
         removeButton.setTip ("Take the plug-in out of corner " + corner + ". The corner then passes the sound through. You can undo this.");
+
+        gainSlider.setTitle ("Gain " + corner);
+        gainSlider.setTip ("How loud corner " + corner + " is, to match plug-ins of different levels. "
+                           "Double-click for 0 dB. The arrow keys move it too, Shift for smaller steps.");
+        gainSlider.setDoubleClickReturnValue (true, gainSlider.middle);
+        gainSlider.onValueChange = [this] { repaint(); };
+        addAndMakeVisible (gainSlider);
 
         editButton.setClickingTogglesState (false);
 
@@ -107,20 +115,32 @@ namespace morpher
     {
         // The buttons' boxes overhang by the ring's margin, so their bezels
         // line up with the text above them.
-        const auto top = inset + textHeight (width) + 8 - theme::ringMargin;
+        const auto top = gainRow (width).getBottom() + theme::buttonBoxGap;
         return { inset - theme::ringMargin, top, width - 2 * (inset - theme::ringMargin), jmax (0, height - top) };
+    }
+
+    Rectangle<int> SlotPanel::gainRow (int width) const
+    {
+        // As tall as a button's box, so it's as easy to hit and as far from them.
+        return { inset, inset + textHeight (width) + 8 - theme::ringMargin, width - 2 * inset, theme::buttonBox };
     }
 
     int SlotPanel::getIdealHeight (int width) const
     {
         auto* self = const_cast<SlotPanel*> (this);
         const auto buttons = self->layoutButtons (buttonArea (width, 10000), false);
-        return inset + textHeight (width) + 8 + buttons - 2 * theme::ringMargin + inset;
+        return buttonArea (width, 10000).getY() + buttons - theme::ringMargin + inset;
     }
 
     void SlotPanel::resized()
     {
         layoutButtons (buttonArea (getWidth(), getHeight()), true);
+
+        const auto font = theme::bodyFont();
+        auto row = gainRow (getWidth());
+        row.removeFromLeft (GlyphArrangement::getStringWidthInt (font, "Gain") + 4);
+        row.removeFromRight (GlyphArrangement::getStringWidthInt (font, "+24.0 dB") + 4);
+        gainSlider.setBounds (row);
     }
 
     void SlotPanel::paint (Graphics& g)
@@ -175,5 +195,10 @@ namespace morpher
         g.fillRoundedRectangle (bar, 2.0f);
         g.setColour (theme::control);
         g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, state.level)), 2.0f);
+
+        const auto gain = gainRow (getWidth());
+        g.setColour (theme::textSecondary);
+        g.drawText ("Gain", gain, Justification::centredLeft, false);
+        g.drawText (gainSlider.getTextFromValue (gainSlider.getValue()), gain, Justification::centredRight, false);
     }
 }

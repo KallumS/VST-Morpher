@@ -38,7 +38,7 @@ namespace morpher
 
         for (int s = 0; s < numSlots; ++s)
         {
-            auto panel = std::make_unique<SlotPanel> (s);
+            auto panel = std::make_unique<SlotPanel> (s, processor.getGainParameter (s));
             panel->onChoose = [this, s] { showChooseMenu (s); };
             panel->onEdit   = [this, s] { toggleWindow (s); };
             panel->onRemove = [this, s] { processor.removeWithUndo (s); };

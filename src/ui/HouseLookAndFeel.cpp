@@ -204,6 +204,52 @@ namespace morpher
         g.fillRoundedRectangle (thumb.toFloat().reduced (2.0f), 3.0f);
     }
 
+    int HouseLookAndFeel::getSliderThumbRadius (Slider& slider)
+    {
+        // Half the thumb, and room for the keyboard's ring beyond it.
+        return dynamic_cast<HouseSlider*> (&slider) != nullptr ? HouseSlider::thumbDiameter / 2 + theme::ringMargin
+                                                               : LookAndFeel_V4::getSliderThumbRadius (slider);
+    }
+
+    void HouseLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float sliderPos, float minSliderPos,
+                                             float maxSliderPos, Slider::SliderStyle style, Slider& slider)
+    {
+        auto* house = dynamic_cast<HouseSlider*> (&slider);
+
+        if (house == nullptr)
+        {
+            LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, sliderPos, minSliderPos, maxSliderPos, style, slider);
+            return;
+        }
+
+        const auto centreY = (float) y + (float) h * 0.5f;
+        const auto middleX = (float) slider.getPositionOfValue (house->middle);
+        const auto track = Rectangle<float> ((float) x, centreY - 2.0f, (float) w, 4.0f);
+
+        g.setColour (theme::padGround);
+        g.fillRoundedRectangle (track, 2.0f);
+
+        // From the middle to where it is, so up and down read as different.
+        g.setColour (theme::control);
+        g.fillRect (Rectangle<float>::leftTopRightBottom (jmin (middleX, sliderPos), track.getY(),
+                                                          jmax (middleX, sliderPos), track.getBottom()));
+
+        g.setColour (theme::edge);
+        g.fillRect (Rectangle<float> (2.0f, 12.0f).withCentre ({ middleX, centreY }));
+
+        // The same handle as the pad's: the accent while it's held.
+        const auto held = slider.isMouseButtonDown();
+        const auto thumb = Rectangle<float> ((float) HouseSlider::thumbDiameter, (float) HouseSlider::thumbDiameter)
+                               .withCentre ({ sliderPos, centreY });
+        g.setColour (held ? theme::accent : slider.isMouseOver() ? theme::controlHover : theme::control);
+        g.fillEllipse (thumb);
+        g.setColour (theme::ink);
+        g.drawEllipse (thumb.reduced (1.0f), 2.0f);
+
+        if (slider.hasKeyboardFocus (false))
+            drawFocusRing (g, slider.getLocalBounds().toFloat().reduced ((float) theme::ringMargin), theme::cornerRadius);
+    }
+
     void HouseLookAndFeel::drawCornerResizer (Graphics& g, int w, int h, bool mouseOver, bool dragging)
     {
         g.setColour (dragging || mouseOver ? theme::control : theme::edge);
@@ -247,5 +293,46 @@ namespace morpher
     int HouseButton::getIdealWidth()
     {
         return getLookAndFeel().getTextButtonWidthToFitText (*this, theme::controlHeight);
+    }
+
+    //==========================================================================
+    HouseSlider::HouseSlider()
+        : Slider (LinearHorizontal, NoTextBox)
+    {
+        setWantsKeyboardFocus (true);
+        setMouseClickGrabsKeyboardFocus (false);
+        setScrollWheelEnabled (false);      // scrolling past it shouldn't change the sound
+        setRepaintsOnMouseActivity (true);
+    }
+
+    void HouseSlider::setTip (const String& tip)
+    {
+        setTooltip (HouseLookAndFeel::wrapTooltip (tip));
+        setDescription (tip);
+    }
+
+    bool HouseSlider::keyPressed (const KeyPress& key)
+    {
+        const auto step = key.getModifiers().isShiftDown() ? keyStep * 0.1 : keyStep;
+        const auto code = key.getKeyCode();
+
+        auto change = [this] (double value)
+        {
+            const ScopedDragNotification gesture (*this);
+            setValue (value, sendNotificationSync);
+            return true;
+        };
+
+        if (code == KeyPress::rightKey || code == KeyPress::upKey)            return change (getValue() + step);
+        if (code == KeyPress::leftKey  || code == KeyPress::downKey)          return change (getValue() - step);
+        if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)    return change (middle);
+
+        if (code == KeyPress::escapeKey)
+        {
+            giveAwayKeyboardFocus();
+            return true;
+        }
+
+        return false;
     }
 }

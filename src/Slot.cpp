@@ -3,17 +3,71 @@
 namespace morpher
 {
     //==========================================================================
-    void DelayLine::prepare (int numChannels, int capacitySamples)
+    void Join::prepare (int numChannels, int fadeSamples)
     {
-        capacity = juce::jmax (1, capacitySamples);
-        store.setSize (juce::jmax (1, numChannels), capacity);
+        last  .assign ((size_t) juce::jmax (1, numChannels), 0.0f);
+        offset.assign (last.size(), 0.0f);
+        length = juce::jmax (1, fadeSamples);
         reset();
     }
 
-    void DelayLine::reset()
+    void Join::reset() noexcept
     {
-        store.clear();
+        position = length;
+        wanted = false;
+        fresh = true;
+    }
+
+    void Join::process (juce::AudioBuffer<float>& buffer, int start, int num) noexcept
+    {
+        if (num <= 0)
+            return;
+
+        const auto numCh = juce::jmin (buffer.getNumChannels(), (int) last.size());
+
+        if (std::exchange (wanted, false) && ! fresh)
+        {
+            for (int ch = 0; ch < numCh; ++ch)
+                offset[(size_t) ch] = last[(size_t) ch] - buffer.getSample (ch, start);
+
+            position = 0;
+        }
+
+        const auto fading = juce::jmin (num, length - position);
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* data = buffer.getWritePointer (ch, start);
+
+            for (int i = 0; i < fading; ++i)
+            {
+                // 1 down to 0, level at both ends.
+                const auto t = (float) (position + i) / (float) length;
+                data[i] += offset[(size_t) ch] * (1.0f - t * t * (3.0f - 2.0f * t));
+            }
+
+            last[(size_t) ch] = data[num - 1];
+        }
+
+        position += fading;
+        fresh = false;
+    }
+
+    //==========================================================================
+    void DelayLine::prepare (int numChannels, int capacitySamples, int fadeSamples)
+    {
+        capacity = juce::jmax (1, capacitySamples);
+        store.setSize (juce::jmax (1, numChannels), capacity);
+        join.prepare (numChannels, fadeSamples);
+        reset();
+    }
+
+    void DelayLine::reset() noexcept
+    {
         writePos = 0;
+        held = 0;
+        lastDelay = -1;
+        join.reset();
     }
 
     void DelayLine::process (juce::AudioBuffer<float>& buffer, int start, int num, int delaySamples) noexcept
@@ -33,7 +87,7 @@ namespace morpher
                 line[w] = data[i];
                 auto r = w - d;
                 if (r < 0) r += capacity;
-                data[i] = line[r];
+                data[i] = d <= held + i ? line[r] : 0.0f;
                 if (++w == capacity) w = 0;
             }
 
@@ -41,6 +95,12 @@ namespace morpher
         }
 
         writePos = endPos;
+        held = juce::jmin (capacity, held + num);
+
+        if (std::exchange (lastDelay, d) != d)
+            join.start();
+
+        join.process (buffer, start, num);
     }
 
     //==========================================================================
@@ -77,8 +137,12 @@ namespace morpher
         nonRealtime = isNonRealtime;
 
         // Two seconds lines up any plug-in we know of, linear-phase EQs included.
-        delay.prepare (channels, (int) std::ceil (rate * 2.0) + maxBlock);
-        midiCopy.ensureSize (4096);
+        const auto fade = juce::roundToInt (rate * joinSeconds);
+        delay.prepare (channels, (int) std::ceil (rate * 2.0) + maxBlock, fade);
+        join.prepare (channels, fade);
+        midiCopy.ensureSize (midiBytes);
+        swapped = false;
+        resetWanted = false;
 
         if (instance != nullptr)
             configure (*instance, channels, sampleRate, maxBlock, nonRealtime);
@@ -132,13 +196,18 @@ namespace morpher
             if (prepared)
                 std::swap (work, nextWork);
 
-            delay.reset();
+            // The delay keeps running, so what it holds of the old plug-in's
+            // sound plays out, and the new one's joins on after it.
+            swapped = true;
         }
 
-        if (next != nullptr && prepared)
-            next->releaseResources();
-
         return next;
+    }
+
+    void Slot::discard (std::unique_ptr<juce::AudioPluginInstance> old) const
+    {
+        if (old != nullptr && prepared)
+            old->releaseResources();
     }
 
     int Slot::getPluginLatency() const
@@ -156,12 +225,15 @@ namespace morpher
 
     void Slot::reset()
     {
-        const juce::SpinLock::ScopedLockType sl (swapLock);
+        {
+            const juce::SpinLock::ScopedLockType sl (swapLock);
 
-        if (instance != nullptr)
-            instance->reset();
+            if (instance != nullptr)
+                instance->reset();
+        }
 
-        delay.reset();
+        // The delay and the join are the audio thread's: it resets them itself.
+        resetWanted = true;
     }
 
     //==========================================================================
@@ -171,15 +243,34 @@ namespace morpher
     {
         jassert (num <= maxBlock && out.getNumSamples() >= num);
 
-        const juce::SpinLock::ScopedTryLockType sl (swapLock);
-        auto* plugin = sl.isLocked() ? instance.get() : nullptr;
+        if (resetWanted.exchange (false))
+        {
+            join.reset();
+            delay.reset();
+        }
+
+        // Offline there's no deadline, so wait rather than lose a block.
+        const auto locked = nonRealtime.load() ? (swapLock.enter(), true) : swapLock.tryEnter();
+        auto* plugin = locked ? instance.get() : nullptr;
+
+        if (! locked)
+            join.start();
+        else if (const auto missed = std::exchange (missedSwap, false); std::exchange (swapped, false) || missed)
+            join.start();
 
         const auto mainIns  = plugin != nullptr ? plugin->getMainBusNumInputChannels()  : 0;
         const auto mainOuts = plugin != nullptr ? plugin->getMainBusNumOutputChannels() : 0;
 
-        if (plugin == nullptr || mainOuts == 0)
+        if (! locked)
         {
-            // Empty, mid-swap, or a plug-in that makes no sound: pass the sound through.
+            // Mid-swap. The unprocessed sound could be far louder than what
+            // was playing, so go quiet for the block and join on both sides.
+            for (int ch = 0; ch < numChannels; ++ch)
+                out.clear (ch, 0, num);
+        }
+        else if (plugin == nullptr || mainOuts == 0)
+        {
+            // Empty, or a plug-in that makes no sound: pass the sound through.
             for (int ch = 0; ch < numChannels; ++ch)
                 out.copyFrom (ch, 0, dry, ch, start, num);
         }
@@ -212,7 +303,12 @@ namespace morpher
                 out.copyFrom (ch, 0, view, juce::jmin (ch, mainOuts - 1), 0, num);
         }
 
-        if (sl.isLocked())
-            delay.process (out, 0, num, delaySamples.load (std::memory_order_relaxed));
+        if (locked)
+            swapLock.exit();
+        else
+            missedSwap = true;
+
+        join.process (out, 0, num);
+        delay.process (out, 0, num, delaySamples.load (std::memory_order_relaxed));
     }
 }

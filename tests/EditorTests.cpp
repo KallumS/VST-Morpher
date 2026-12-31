@@ -102,6 +102,14 @@ struct EditorTests final : juce::UnitTest
             auto& panel = editor.getPanel (s);
             expect (panel.getHeight() >= panel.getIdealHeight (panel.getWidth()), where + ": a panel is cut short");
             expect (! panel.chooseButton.getBounds().isEmpty());
+
+            const auto slider = panel.gainSlider.getBounds().reduced (theme::ringMargin);
+            expect (slider.getHeight() >= theme::controlHeight, where + ": the gain is easy to hit");
+            expect (slider.getWidth() >= 60, where + ": the gain has room to move");
+            for (auto* b : { &panel.chooseButton, &panel.editButton, &panel.removeButton })
+                if (b->isVisible())
+                    expect (b->getBounds().reduced (theme::ringMargin).getY() - slider.getBottom() >= theme::controlGap,
+                            where + ": the gain is 12 above the buttons");
         }
 
         expect (editor.getPad().getHeight() >= 100, where + ": the pad is too small to use: " + juce::String (editor.getPad().getHeight()));
@@ -280,6 +288,28 @@ struct EditorTests final : juce::UnitTest
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
             expectWithinAbsoluteError (editor->getPanel (cornerA).getState().level, 1.0f, 1.0e-4f);
             expectWithinAbsoluteError (editor->getPanel (cornerD).getState().level, 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("A corner's gain, from its slider, the keyboard and the host");
+        {
+            auto& slider = editor->getPanel (cornerB).gainSlider;
+            auto& gain = p.getGainParameter (cornerB);
+            auto db = [&] { return gain.convertFrom0to1 (gain.getValue()); };
+
+            expectEquals (slider.getTitle(), juce::String ("Gain B"));
+            expect (slider.getWantsKeyboardFocus() && slider.getTooltip().isNotEmpty());
+            expect (slider.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)));
+            expectWithinAbsoluteError (db(), 1.0f, 1.0e-3f);
+            expect (slider.keyPressed (juce::KeyPress (juce::KeyPress::leftKey, juce::ModifierKeys::shiftModifier, 0)));
+            expectWithinAbsoluteError (db(), 0.9f, 1.0e-3f);
+            expectEquals (slider.getTextFromValue (slider.getValue()), juce::String ("+0.9 dB"));
+            expect (slider.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey)));
+            expectWithinAbsoluteError (db(), 0.0f, 1.0e-3f);
+
+            gain.setValueNotifyingHost (gain.convertTo0to1 (-12.0f));
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            expectWithinAbsoluteError (slider.getValue(), -12.0, 1.0e-3);
+            gain.setValueNotifyingHost (gain.convertTo0to1 (0.0f));
         }
 
         beginTest ("The choose menu offers recent and installed plug-ins and a file");

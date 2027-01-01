@@ -98,7 +98,8 @@ draws the window to PNGs.
 The reasons behind the choices are in [docs/decisions](docs/decisions). The
 colours are in [docs/COLOUR.md](docs/COLOUR.md), and the review against
 Apple's Human Interface Guidelines in
-[docs/apple-hig-review.md](docs/apple-hig-review.md).
+[docs/apple-hig-review.md](docs/apple-hig-review.md). The conversations it was built in are
+in [docs/sessions](docs/sessions).
 
 ## Licence
 

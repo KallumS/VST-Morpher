@@ -22,6 +22,9 @@ namespace morpher
         float getMorphX() const noexcept   { return xValue; }
         float getMorphY() const noexcept   { return yValue; }
 
+        /** Each corner's share, and which can't be heard and say so instead. */
+        void setLevels (const std::array<float, numSlots>&, const std::array<Silence, numSlots>&);
+
         /** Where a value lands on screen, and back. For drawing and the tests. */
         juce::Point<float> toScreen (float x, float y) const;
         juce::Point<float> toValue (juce::Point<float> local) const;
@@ -36,7 +39,7 @@ namespace morpher
         void focusGained (FocusChangeType) override    { repaint(); }
         void focusLost (FocusChangeType) override      { repaint(); }
 
-        std::function<void()> onMove;   // after the position changes, for the corner panels
+        std::function<void()> onMove;   // after the position changes, for the shares here and in the panels
 
         static constexpr float handleDiameter = 22.0f;
 
@@ -48,6 +51,8 @@ namespace morpher
 
         juce::ParameterAttachment xAttachment, yAttachment;
         float xValue = 0.0f, yValue = 1.0f;
+        std::array<float, numSlots> shares {};
+        std::array<Silence, numSlots> silent {};
         bool dragging = false;
         std::unique_ptr<Axis> xAxis, yAxis;
 

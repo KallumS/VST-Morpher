@@ -77,6 +77,20 @@ namespace morpher
             plug-in in it (decision 0015). */
         juce::RangedAudioParameter& getGainParameter (int slot) const   { return *gainParams[(size_t) slot]; }
 
+        juce::RangedAudioParameter& getMuteParameter (int slot) const   { return *muteParams[(size_t) slot]; }
+        juce::RangedAudioParameter& getSoloParameter (int slot) const   { return *soloParams[(size_t) slot]; }
+
+        /** Which corners Mute and Solo keep from being heard, and why. Any thread. */
+        std::array<Silence, numSlots> getSilences() const noexcept;
+
+        /** Each corner's share with the pad at a point, adding up to 1 (for
+            display: the same whichever the mix). Solo sets it instead of the pad. */
+        std::array<float, numSlots> getShares (float x, float y) const noexcept;
+
+        /** Linear or Equal Power (decision 0018). */
+        juce::RangedAudioParameter& getMixParameter() const   { return *mixParam; }
+        bool isEqualPower() const noexcept                    { return mixParam->getValue() >= 0.5f; }
+
         /** Where the sound is now, after smoothing, for drawing. */
         float getCurrentX() const noexcept                  { return shownX.load(); }
         float getCurrentY() const noexcept                  { return shownY.load(); }
@@ -135,6 +149,9 @@ namespace morpher
         int getSlotDelay (int slot) const                   { return slots[(size_t) slot].getDelay(); }
 
     private:
+        std::array<bool, numSlots> getMutes() const noexcept;
+        std::array<bool, numSlots> getSolos() const noexcept;
+
         struct SlotInfo
         {
             SlotStatus status = SlotStatus::empty;
@@ -190,7 +207,8 @@ namespace morpher
         juce::AudioProcessorValueTreeState parameters;
         juce::RangedAudioParameter* xParam = nullptr;
         juce::RangedAudioParameter* yParam = nullptr;
-        std::array<juce::RangedAudioParameter*, numSlots> gainParams {};
+        std::array<juce::RangedAudioParameter*, numSlots> gainParams {}, muteParams {}, soloParams {};
+        juce::RangedAudioParameter* mixParam = nullptr;
 
         juce::AudioPluginFormatManager formatManager;
 
@@ -210,7 +228,10 @@ namespace morpher
 
         // Audio thread.
         juce::SmoothedValue<float> smoothX, smoothY;
-        std::array<juce::SmoothedValue<float>, numSlots> smoothGain;
+        std::array<juce::SmoothedValue<float>, numSlots> smoothGain;   // the gain, or 0 while muted
+        juce::SmoothedValue<float> smoothPower;   // 0 linear, 1 equal power
+        juce::SmoothedValue<float> soloMix;       // 0 the pad's weights, 1 the soloed corners'
+        std::array<juce::SmoothedValue<float>, numSlots> smoothSolo;
         juce::SmoothedValue<float> bypassMix;     // 0 the plug-ins, 1 the dry sound
         juce::SmoothedValue<float> restoreFade;   // 0 while a state is waiting to be applied
         std::atomic<bool> fresh { true };         // nothing heard yet: start at the targets, don't glide

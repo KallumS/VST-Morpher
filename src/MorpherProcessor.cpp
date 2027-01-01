@@ -22,6 +22,9 @@ namespace morpher
 
         juce::String gainId (int slot)    { return juce::String ("gain") + cornerName (slot); }
 
+        juce::String muteId (int slot)    { return juce::String ("mute") + cornerName (slot); }
+        juce::String soloId (int slot)    { return juce::String ("solo") + cornerName (slot); }
+
         juce::String gainText (float v, int)
         {
             const auto tenths = juce::roundToInt (v * 10.0f);
@@ -56,6 +59,18 @@ namespace morpher
                                                                          juce::NormalisableRange<float> (-maxGainDb, maxGainDb, 0.1f),
                                                                          0.0f, gainAttributes));
 
+            // Older projects have none of these: nothing muted or soloed, and linear.
+            for (int s = 0; s < numSlots; ++s)
+            {
+                layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { muteId (s), 1 },
+                                                                        juce::String ("Mute ") + cornerName (s), false));
+                layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { soloId (s), 1 },
+                                                                        juce::String ("Solo ") + cornerName (s), false));
+            }
+
+            layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mix", 1 }, "Mix",
+                                                                      juce::StringArray { "Linear", "Equal Power" }, 0));
+
             return layout;
         }
     }
@@ -70,11 +85,14 @@ namespace morpher
         yParam = parameters.getParameter ("y");
         xValue = parameters.getRawParameterValue ("x");
         yValue = parameters.getRawParameterValue ("y");
+        mixParam = parameters.getParameter ("mix");
 
         for (int s = 0; s < numSlots; ++s)
         {
             gainParams[(size_t) s] = parameters.getParameter (gainId (s));
             gainValues[(size_t) s] = parameters.getRawParameterValue (gainId (s));
+            muteParams[(size_t) s] = parameters.getParameter (muteId (s));
+            soloParams[(size_t) s] = parameters.getParameter (soloId (s));
         }
 
         shownX = xValue->load();
@@ -137,11 +155,12 @@ namespace morpher
         bypassDelay.prepare (numCh, (int) std::ceil (sampleRate * 2.0) + preparedBlock,
                              juce::roundToInt (sampleRate * joinSeconds));
 
-        for (auto* smooth : { &smoothX, &smoothY, &bypassMix, &restoreFade })
+        for (auto* smooth : { &smoothX, &smoothY, &smoothPower, &soloMix, &bypassMix, &restoreFade })
             smooth->reset (sampleRate, joinSeconds);
 
-        for (auto& g : smoothGain)
-            g.reset (sampleRate, joinSeconds);
+        for (auto* each : { &smoothGain, &smoothSolo })
+            for (auto& smooth : *each)
+                smooth.reset (sampleRate, joinSeconds);
 
         fresh = true;
 
@@ -195,15 +214,43 @@ namespace morpher
         render (buffer, midi, true);
     }
 
+    static std::array<bool, numSlots> readSwitches (const std::array<juce::RangedAudioParameter*, numSlots>& params) noexcept
+    {
+        std::array<bool, numSlots> on {};
+
+        for (size_t s = 0; s < numSlots; ++s)
+            on[s] = params[s]->getValue() >= 0.5f;
+
+        return on;
+    }
+
+    std::array<bool, numSlots> MorpherProcessor::getMutes() const noexcept   { return readSwitches (muteParams); }
+    std::array<bool, numSlots> MorpherProcessor::getSolos() const noexcept   { return readSwitches (soloParams); }
+
+    std::array<Silence, numSlots> MorpherProcessor::getSilences() const noexcept
+    {
+        return silences (getMutes(), getSolos());
+    }
+
+    std::array<float, numSlots> MorpherProcessor::getShares (float x, float y) const noexcept
+    {
+        const auto solo = getSolos();
+        return anySoloed (solo) ? soloWeights (getMutes(), solo, false) : weightsAt (x, y);
+    }
+
     void MorpherProcessor::snapToTargets()
     {
         smoothX.setCurrentAndTargetValue (smoothX.getTargetValue());
         smoothY.setCurrentAndTargetValue (smoothY.getTargetValue());
+        smoothPower.setCurrentAndTargetValue (smoothPower.getTargetValue());
         bypassMix.setCurrentAndTargetValue (bypassMix.getTargetValue());
         restoreFade.setCurrentAndTargetValue (restoreFade.getTargetValue());
 
-        for (auto& g : smoothGain)
-            g.setCurrentAndTargetValue (g.getTargetValue());
+        soloMix.setCurrentAndTargetValue (soloMix.getTargetValue());
+
+        for (auto* each : { &smoothGain, &smoothSolo })
+            for (auto& smooth : *each)
+                smooth.setCurrentAndTargetValue (smooth.getTargetValue());
 
         bypassDelay.reset();
     }
@@ -225,11 +272,34 @@ namespace morpher
 
         smoothX.setTargetValue (xValue->load (std::memory_order_relaxed));
         smoothY.setTargetValue (yValue->load (std::memory_order_relaxed));
+        smoothPower.setTargetValue (isEqualPower() ? 1.0f : 0.0f);
         bypassMix.setTargetValue (bypassed ? 1.0f : 0.0f);
         restoreFade.setTargetValue (restoring.load() ? 0.0f : 1.0f);
 
+        const auto mute = getMutes(), solo = getSolos();
+
         for (size_t s = 0; s < numSlots; ++s)
-            smoothGain[s].setTargetValue (juce::Decibels::decibelsToGain (gainValues[s]->load (std::memory_order_relaxed)));
+            smoothGain[s].setTargetValue (mute[s]
+                                              ? 0.0f
+                                              : juce::Decibels::decibelsToGain (gainValues[s]->load (std::memory_order_relaxed)));
+
+        if (anySoloed (solo))
+        {
+            const auto target = soloWeights (mute, solo, isEqualPower());
+            const auto unheard = soloMix.getCurrentValue() <= 0.0f;
+
+            for (size_t s = 0; s < numSlots; ++s)
+                unheard ? smoothSolo[s].setCurrentAndTargetValue (target[s])
+                        : smoothSolo[s].setTargetValue (target[s]);
+
+            soloMix.setTargetValue (1.0f);
+        }
+        else
+        {
+            // The soloed weights stay where they were while the pad's take
+            // over, or the sound would dip on the way.
+            soloMix.setTargetValue (0.0f);
+        }
 
         if (fresh.exchange (false))
             snapToTargets();
@@ -264,10 +334,17 @@ namespace morpher
 
             for (int i = 0; i < num; ++i)
             {
-                const auto w = weightsAt (smoothX.getNextValue(), smoothY.getNextValue());
+                const auto x = smoothX.getNextValue(), y = smoothY.getNextValue();
+                const auto w = mixWeightsAt (x, y, smoothPower.getNextValue());
+
+                const auto toSolo = soloMix.getNextValue();
 
                 for (int s = 0; s < numSlots; ++s)
-                    weights[s * preparedBlock + i] = w[(size_t) s] * smoothGain[(size_t) s].getNextValue();
+                {
+                    const auto pad = w[(size_t) s];
+                    const auto soloed = smoothSolo[(size_t) s].getNextValue();
+                    weights[s * preparedBlock + i] = (pad + (soloed - pad) * toSolo) * smoothGain[(size_t) s].getNextValue();
+                }
             }
 
             mixed.clear();

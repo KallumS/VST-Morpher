@@ -19,4 +19,5 @@ in loudness, with no way to even them out inside Morpher.
 
 - Projects saved before this open with every gain at 0 dB, sounding the same.
 - Each panel is 40 points taller, so the window starts at 600x700 and its
-  smallest is 480x640.
+  smallest is 480x640. (It now starts at 760x700:
+  [0017](0017-each-corner-has-mute-and-solo.md).)

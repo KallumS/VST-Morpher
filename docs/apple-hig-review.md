@@ -69,14 +69,13 @@ layout and immersive experiences: the window has none of these.
 
 ## Unverified in a DAW
 
-Morpher was built and its tests run on Linux, without a screen, here; in CI
-the Windows and Linux builds pass the same tests and pluginval at strictness
-10. The macOS job hasn't run yet (GitHub cancels it before it starts), so
-nothing has been tested on a Mac. Only a DAW can confirm:
+Morpher was built and its tests run on Linux, without a screen, here at
+first; since then they've run on a Mac too, and in CI the macOS, Windows and
+Linux builds pass them and pluginval at strictness 10. Only a DAW can confirm:
 
 - that VoiceOver and Narrator read the names as intended;
 - that Tab, the arrow keys, Esc and Cmd+=, Cmd+- and Cmd+0 reach the window
-  in each DAW (the View menu works either way);
+  in each DAW (the menus work either way);
 - that a hosted plug-in's window stays in front of the DAW's as intended;
 - how the colours look on a real screen.
 
@@ -158,7 +157,7 @@ moved to the bottom; corner A's weight wrong; buttons that never wrap.
 | BRA-04 | A custom font must be legible at every size and scale with the text setting; use the system font for body text and captions | met | System sans |
 | BRA-05 | Express the brand through familiar components; keep standard size, placement and behaviour | met | Standard buttons, menu bar, menus and tooltips |
 | BRA-06 | Branding gives way to content: no space spent only on a logo | met | No logo |
-| BRA-07 | Standard patterns: controls in expected places, standard symbols, standard navigation and modality | met | A View menu; buttons with their usual meanings |
+| BRA-07 | Standard patterns: controls in expected places, standard symbols, standard navigation and modality | met | Mix and View menus; buttons with their usual meanings |
 | BRA-08 | Don't repeat the logo through the app | met | No logo |
 | BRA-09 | No branded launch or splash screen; a welcome screen is fine | met | Opens on the last state |
 | BRA-10 | Keep Apple trademarks out of names and images | met | No Apple names; Steinberg's "VST" kept out of the name too ([0012](decisions/0012-named-morpher.md)) |
@@ -222,9 +221,9 @@ moved to the bottom; corner A's weight wrong; buttons that never wrap.
 | ICN-05 | Centre asymmetric glyphs optically, not geometrically (pad them) | not applicable | No icons: every control is a word |
 | ICN-06 | Make a separate selected-state icon only when needed | not applicable | No icons: every control is a word |
 | ICN-07 | Inclusive imagery: gender-neutral figures, nothing culture-bound | not applicable | No icons: every control is a word |
-| ICN-08 | Letters in an icon only when essential, and localised | not applicable | No icons: every control is a word |
+| ICN-08 | Letters in an icon only when essential, and localised | met | M and S for Mute and Solo, as on every DAW's mixer; everything else is a word. English only |
 | ICN-09 | Vector icons, or bitmaps at every scale | not applicable | No icons: every control is a word |
-| ICN-10 | Text names for icon-only controls | not applicable | No icon-only controls: every control is a word |
+| ICN-10 | Text names for icon-only controls | met | M and S are named "Mute A", "Solo A" and so on, with tooltips |
 | ICN-11 | No replicas of Apple hardware | not applicable | No icons: every control is a word |
 | ICN-12 | Use the standard meanings: scissors = cut, two pages = copy, clipboard = paste, check = done or save, X = cancel or close, trash = delete, curved arrows = undo and redo, + = add, … = more, pencil = rename, folder, magnifier = search, three lines = filter, box with up arrow = share or export, printer = print | not applicable | No icons: every control is a word |
 | IMG-01 | Lay out in points; the scale factor maps points to pixels | met | Laid out in points; JUCE maps points to pixels |
@@ -267,7 +266,7 @@ moved to the bottom; corner A's weight wrong; buttons that never wrap.
 | INC-22 | Prepare for other languages and regions (date, time, number formats) | not applicable | English only |
 | INC-24 | Check what colours mean in each locale you localise for | not applicable | English only |
 | LAY-01 | Most important items at the top and leading edge | met | The message at the top, then A and B |
-| LAY-02 | Align for scanning; indent to show subordination | met | Each panel: name, what it is, its share, its gain, its buttons |
+| LAY-02 | Align for scanning; indent to show subordination | met | Each panel: name, what it is, its share, its gain, its buttons, Mute and Solo first |
 | LAY-03 | Group related items with space, containers or separators | met | Each corner in its own panel |
 | LAY-04 | Progressive disclosure | met | A corner's buttons appear only when they'd do something |
 | LAY-05 | Make controls look distinct from content | met | The pad on its own dark ground, apart from the controls |

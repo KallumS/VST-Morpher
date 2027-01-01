@@ -1,5 +1,6 @@
 #include "XYPad.h"
 #include "HouseLookAndFeel.h"
+#include "SlotPanel.h"
 #include "../Theme.h"
 
 namespace morpher
@@ -76,6 +77,13 @@ namespace morpher
         return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::group);
     }
 
+    void XYPad::setLevels (const std::array<float, numSlots>& newShares, const std::array<Silence, numSlots>& newSilent)
+    {
+        shares = newShares;
+        silent = newSilent;
+        repaint();
+    }
+
     void XYPad::parameterMoved()
     {
         // From automation or the host; the range is 0 to 1.
@@ -140,7 +148,6 @@ namespace morpher
         // Each corner's letter and how much of it is heard, set just inside
         // the corner so the handle sitting in the corner never covers it.
         // The plug-ins' names are in the panels beside the pad.
-        const auto weights = weightsAt (xValue, yValue);
         const auto font = theme::bodyFont();
         g.setFont (font);
 
@@ -150,7 +157,7 @@ namespace morpher
             const auto point = toScreen (corner[0], corner[1]);
             const auto left = s == cornerA || s == cornerC;
             const auto letter = String (cornerName (s));
-            const auto percent = String (roundToInt (weights[(size_t) s] * 100.0f)) + "%";
+            const auto percent = SlotPanel::describeLevel (shares[(size_t) s], silent[(size_t) s]);
             const auto letterWidth = (float) GlyphArrangement::getStringWidth (font, letter);
             const auto percentWidth = (float) GlyphArrangement::getStringWidth (font, percent);
             const auto h = font.getHeight();

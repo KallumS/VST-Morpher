@@ -26,8 +26,8 @@ Everything else is support. These four are the scheme.
 | Ink | `#14171C` | the text on any button |
 
 The accent goes on one thing only: the state that is on. In Morpher that is
-the Edit button while its plug-in's window is open, and the pad's handle while
-you hold it. Nothing decorative takes it, which is what makes it read at a
+a corner's Mute or Solo while it's on, the Edit button while its plug-in's
+window is open, and the pad's handle while you hold it. Nothing decorative takes it, which is what makes it read at a
 glance.
 
 ## The grey ramp

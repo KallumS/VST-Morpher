@@ -18,7 +18,8 @@ outputs. Where you are on the pad sets each corner's share, bilinearly:
 
 The shares always add up to 1, and are mixed at their own level, not equal
 power. Four plug-ins fed one input usually sound alike enough that equal power
-would swell by up to 6 dB in the middle.
+would swell by up to 6 dB in the middle. (Equal power can now be chosen for
+sounds that aren't alike: [0018](0018-linear-or-equal-power.md).)
 
 Position is smoothed over 20 ms, sample by sample, so dragging and automation
 don't zip.

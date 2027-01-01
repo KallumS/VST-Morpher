@@ -15,11 +15,27 @@ namespace morpher
         String ellipsis()   { return String (CharPointer_UTF8 ("\xe2\x80\xa6")); }
     }
 
-    SlotPanel::SlotPanel (int slotIndex, RangedAudioParameter& gain)
+    SlotPanel::SlotPanel (int slotIndex, RangedAudioParameter& gain,
+                          RangedAudioParameter& mute, RangedAudioParameter& solo)
         : slot (slotIndex),
-          gainAttachment (gain, gainSlider)
+          gainAttachment (gain, gainSlider),
+          muteAttachment (mute, muteButton),
+          soloAttachment (solo, soloButton)
     {
         const String corner (cornerName (slot));
+
+        muteButton.setButtonText ("M");
+        muteButton.setTitle ("Mute " + corner);
+        muteButton.setTip ("Mute: silence corner " + corner + ".");
+        soloButton.setButtonText ("S");
+        soloButton.setTitle ("Solo " + corner);
+        soloButton.setTip ("Solo: hear only corner " + corner + ", in full wherever the pad is. Corners soloed together share the level evenly.");
+
+        for (auto* b : { &muteButton, &soloButton })
+        {
+            b->setClickingTogglesState (true);
+            addAndMakeVisible (b);
+        }
 
         chooseButton.setTip ("Choose a VST3 plug-in for corner " + corner + ".");
         editButton  .setTip ("Show or hide the plug-in's own window.");
@@ -63,18 +79,30 @@ namespace morpher
         editButton  .setVisible (state.kind == State::Kind::loaded && state.hasEditor);
         removeButton.setVisible (! empty);
 
-        const auto percent = String (roundToInt (state.level * 100.0f)) + "%";
-        setTitle ("Corner " + corner + ": " + (empty ? String ("empty") : state.name) + ", level " + percent);
+        setTitle ("Corner " + corner + ": " + (empty ? String ("empty") : state.name) + ", "
+                    + (state.silence == Silence::none ? "level " : "") + describeLevel (state.level, state.silence).toLowerCase());
 
         resized();
         repaint();
+    }
+
+    String SlotPanel::describeLevel (float level, Silence silence)
+    {
+        switch (silence)
+        {
+            case Silence::muted:      return "Muted";
+            case Silence::notSoloed:  return "Not soloed";
+            case Silence::none:       break;
+        }
+
+        return String (roundToInt (level * 100.0f)) + "%";
     }
 
     Array<HouseButton*> SlotPanel::visibleButtons() const
     {
         Array<HouseButton*> result;
 
-        for (auto* b : { &chooseButton, &editButton, &removeButton })
+        for (auto* b : { &muteButton, &soloButton, &chooseButton, &editButton, &removeButton })
             if (b->isVisible())
                 result.add (const_cast<HouseButton*> (b));
 
@@ -163,8 +191,9 @@ namespace morpher
         row.removeFromLeft (8);
 
         // How much of it is heard, in words; the bar below says it again.
-        const auto percent = String (roundToInt (state.level * 100.0f)) + "%";
-        const auto percentWidth = GlyphArrangement::getStringWidthInt (font, "100%");
+        const auto percent = describeLevel (state.level, state.silence);
+        const auto percentWidth = jmax (GlyphArrangement::getStringWidthInt (font, "100%"),
+                                        GlyphArrangement::getStringWidthInt (font, percent) + 1);
         g.setColour (theme::textSecondary);
         g.drawText (percent, row.removeFromRight (percentWidth), Justification::centredRight, false);
         row.removeFromRight (8);
@@ -193,7 +222,7 @@ namespace morpher
         const auto bar = inner.removeFromTop (barHeight).toFloat();
         g.setColour (theme::padGround);
         g.fillRoundedRectangle (bar, 2.0f);
-        g.setColour (theme::control);
+        g.setColour (state.silence == Silence::none ? theme::control : theme::rule);
         g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, state.level)), 2.0f);
 
         const auto gain = gainRow (getWidth());

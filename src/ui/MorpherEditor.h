@@ -10,7 +10,7 @@
 
 namespace morpher
 {
-    /** Morpher's window: the View menu, the message line, the pad, and a
+    /** Morpher's window: the Mix and View menus, the message line, the pad, and a
         panel for each corner placed beside the corner it stands for.
 
         Everything is laid out in points at 100% inside one content
@@ -36,7 +36,7 @@ namespace morpher
         void setTextSize (int percent);
         float getScale() const noexcept           { return (float) textSize / 100.0f; }
 
-        static constexpr int defaultWidth = 600, defaultHeight = 700;   // points at 100%
+        static constexpr int defaultWidth = 760, defaultHeight = 700;   // points at 100%
         static constexpr int minWidth = 480, minHeight = 640;
         static constexpr int wideFrom = 980;    // from here, the panels go beside the pad rather than above and below
 
@@ -50,6 +50,7 @@ namespace morpher
         void toggleWindow (int slot);
         void chooseFile (int slot, const juce::File&);
         juce::PopupMenu createChooseMenu (int slot);
+        juce::PopupMenu createMixMenu();
 
     private:
         struct Content final : public juce::Component
@@ -83,6 +84,7 @@ namespace morpher
         MessageBar messageBar;
         XYPad pad;
         std::array<std::unique_ptr<SlotPanel>, numSlots> panels;
+        std::vector<std::unique_ptr<juce::ParameterAttachment>> silenceAttachments;   // Mute and Solo change what the levels say
         std::array<std::unique_ptr<PluginWindow>, numSlots> windows;
 
         juce::TooltipWindow tooltips { this, 700 };

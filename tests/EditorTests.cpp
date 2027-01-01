@@ -106,7 +106,7 @@ struct EditorTests final : juce::UnitTest
             const auto slider = panel.gainSlider.getBounds().reduced (theme::ringMargin);
             expect (slider.getHeight() >= theme::controlHeight, where + ": the gain is easy to hit");
             expect (slider.getWidth() >= 60, where + ": the gain has room to move");
-            for (auto* b : { &panel.chooseButton, &panel.editButton, &panel.removeButton })
+            for (auto* b : { &panel.muteButton, &panel.soloButton, &panel.chooseButton, &panel.editButton, &panel.removeButton })
                 if (b->isVisible())
                     expect (b->getBounds().reduced (theme::ringMargin).getY() - slider.getBottom() >= theme::controlGap,
                             where + ": the gain is 12 above the buttons");
@@ -310,6 +310,66 @@ struct EditorTests final : juce::UnitTest
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
             expectWithinAbsoluteError (slider.getValue(), -12.0, 1.0e-3);
             gain.setValueNotifyingHost (gain.convertTo0to1 (0.0f));
+        }
+
+        beginTest ("Mute and Solo, from their buttons and the host, shown in words");
+        {
+            auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (50); };
+            auto& a = editor->getPanel (cornerA);
+            auto& b = editor->getPanel (cornerB);
+            expectEquals (a.muteButton.getTitle(), juce::String ("Mute A"));
+            expectEquals (b.soloButton.getTitle(), juce::String ("Solo B"));
+
+            expect (a.muteButton.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+            pump();
+            expect (p.getMuteParameter (cornerA).getValue() > 0.5f, "Space presses it");
+            expect (a.getState().silence == Silence::muted);
+            expect (a.getTitle().endsWith (", muted"), a.getTitle());
+
+            p.getSoloParameter (cornerB).setValueNotifyingHost (1.0f);
+            pump();
+            expect (b.soloButton.getToggleState(), "the host's change shows");
+            expect (b.getState().silence == Silence::none);
+            expectWithinAbsoluteError (b.getState().level, 1.0f, 1.0e-6f, "soloed alone, it's all you hear");
+            expect (a.getState().silence == Silence::muted);
+            expect (editor->getPanel (cornerD).getTitle().endsWith (", not soloed"));
+
+            p.changes.sendSynchronousChangeMessage();
+            expect (a.getState().silence == Silence::muted, "still so after the corners are read again");
+
+            a.muteButton.triggerClick();
+            b.soloButton.triggerClick();
+            pump();
+            expect (p.getSilences() == std::array<Silence, numSlots> {});
+            expect (editor->getPanel (cornerD).getTitle().contains ("level "));
+            expectWithinAbsoluteError (b.getState().level, weightsAt (p.getXParameter().getValue(), p.getYParameter().getValue())[cornerB], 1.0e-4f, "back to the pad's");
+        }
+
+        beginTest ("The Mix menu ticks and changes how the corners are mixed");
+        {
+            auto choose = [&] (const juce::String& start)
+            {
+                auto menu = editor->createMixMenu();
+                for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                    if (it.getItem().text.startsWith (start))
+                        it.getItem().action();
+            };
+            auto ticked = [&]
+            {
+                juce::String names;
+                auto menu = editor->createMixMenu();
+                for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                    if (it.getItem().isTicked)
+                        names << it.getItem().text;
+                return names;
+            };
+
+            expect (ticked().startsWith ("Linear"), ticked());
+            choose ("Equal Power");
+            expect (p.isEqualPower());
+            expect (ticked().startsWith ("Equal Power"), ticked());
+            choose ("Linear");
+            expect (! p.isEqualPower());
         }
 
         beginTest ("The choose menu offers recent and installed plug-ins and a file");

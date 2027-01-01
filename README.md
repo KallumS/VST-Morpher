@@ -14,7 +14,9 @@ more of it; automate the square to move between four sounds over a song.
    in its panel. The arrow keys move it too (Shift for small steps).
 3. Match plug-ins of different levels with each corner's **Gain**, -24 to
    +24 dB. Double-click it for 0 dB.
-4. **Edit** opens a plug-in's own window. **Replace…** and **Remove** can be
+4. **M** mutes a corner and **S** solos it. A soloed corner is heard in
+   full wherever the handle is; several share the level evenly.
+5. **Edit** opens a plug-in's own window. **Replace…** and **Remove** can be
    undone from the message at the top.
 
 Good to know:
@@ -26,8 +28,13 @@ Good to know:
   your DAW its delay.
 - All four plug-ins run all the time, heard or not, so tails and timing are
   right as you move. Morpher costs what its four plug-ins cost together.
-- The DAW can automate the square as **Morph X** and **Morph Y**, and the
-  gains as **Gain A** to **Gain D**.
+- **Mix → Equal Power** keeps the loudness steady between corners that sound
+  nothing alike, such as four instruments. **Linear**, the default, does the
+  same for corners that sound similar; with equal power those get louder
+  toward the middle ([why](docs/decisions/0018-linear-or-equal-power.md)).
+- The DAW can automate the square as **Morph X** and **Morph Y**, and each
+  corner's **Gain**, **Mute** and **Solo** (Gain A, Mute A and so on), and
+  the **Mix**.
 - Bypassed, the plug-ins keep running, so turning bypass on or off is smooth.
   It doesn't save processor time.
 - **View → Text Size** makes everything larger, up to 200% (Cmd+= and Cmd+-).
@@ -83,7 +90,7 @@ draws the window to PNGs.
 
 ## How it's made
 
-- `src/MorphMath.h`: each corner's share of the sound at a point.
+- `src/MorphMath.h`: each corner's share of the sound at a point, and with Mute and Solo.
 - `src/Slot.*`: one corner: its plug-in, run on the audio thread, and its delay.
 - `src/MorpherProcessor.*`: the four corners, the mix, latency, saving and Undo.
 - `src/ui/`: the window, in the house scheme (`src/Theme.h`).

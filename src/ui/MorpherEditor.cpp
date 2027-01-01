@@ -38,7 +38,8 @@ namespace morpher
 
         for (int s = 0; s < numSlots; ++s)
         {
-            auto panel = std::make_unique<SlotPanel> (s, processor.getGainParameter (s));
+            auto panel = std::make_unique<SlotPanel> (s, processor.getGainParameter (s),
+                                                      processor.getMuteParameter (s), processor.getSoloParameter (s));
             panel->onChoose = [this, s] { showChooseMenu (s); };
             panel->onEdit   = [this, s] { toggleWindow (s); };
             panel->onRemove = [this, s] { processor.removeWithUndo (s); };
@@ -59,6 +60,10 @@ namespace morpher
 
         processor.changes.addChangeListener (this);
         processor.addSlotListener (this);
+
+        for (int s = 0; s < numSlots; ++s)
+            for (auto* param : { &processor.getMuteParameter (s), &processor.getSoloParameter (s) })
+                silenceAttachments.push_back (std::make_unique<ParameterAttachment> (*param, [this] (float) { updateLevels(); }));
 
         textSize = settings->getTextSize();
         setResizable (true, true);
@@ -201,6 +206,7 @@ namespace morpher
             state.windowOpen = windows[(size_t) s] != nullptr;
             state.hasEditor = true;     // one without its own gets a plain one
             state.level = panels[(size_t) s]->getState().level;
+            state.silence = panels[(size_t) s]->getState().silence;
             panels[(size_t) s]->setState (state);
         }
 
@@ -213,14 +219,17 @@ namespace morpher
 
     void MorpherEditor::updateLevels()
     {
-        const auto w = weightsAt (pad.getMorphX(), pad.getMorphY());
+        const auto w = processor.getShares (pad.getMorphX(), pad.getMorphY());
+        const auto silent = processor.getSilences();
+        pad.setLevels (w, silent);
 
         for (int s = 0; s < numSlots; ++s)
         {
             auto state = panels[(size_t) s]->getState();
 
-            if (std::abs (state.level - w[(size_t) s]) > 0.0001f)
+            if (std::abs (state.level - w[(size_t) s]) > 0.0001f || state.silence != silent[(size_t) s])
             {
+                state.silence = silent[(size_t) s];
                 state.level = w[(size_t) s];
                 panels[(size_t) s]->setState (state);
             }
@@ -435,11 +444,36 @@ namespace morpher
     //==========================================================================
     StringArray MorpherEditor::getMenuBarNames()
     {
-        return { "View" };
+        return { "Mix", "View" };
     }
 
-    PopupMenu MorpherEditor::getMenuForIndex (int, const String&)
+    PopupMenu MorpherEditor::createMixMenu()
     {
+        PopupMenu menu;
+
+        auto item = [this] (const String& name, float value)
+        {
+            return PopupMenu::Item (name)
+                       .setTicked (processor.isEqualPower() == (value >= 0.5f))
+                       .setAction ([this, value]
+                       {
+                           auto& mix = processor.getMixParameter();
+                           mix.beginChangeGesture();
+                           mix.setValueNotifyingHost (value);
+                           mix.endChangeGesture();
+                       });
+        };
+
+        menu.addItem (item ("Linear, for Similar Sounds", 0.0f));
+        menu.addItem (item ("Equal Power, for Different Sounds", 1.0f));
+        return menu;
+    }
+
+    PopupMenu MorpherEditor::getMenuForIndex (int index, const String&)
+    {
+        if (index == 0)
+            return createMixMenu();
+
         PopupMenu view, sizes;
 
         for (auto size : theme::textSizes)
@@ -459,14 +493,14 @@ namespace morpher
             return i;
         };
 
-        int index = 0;
+        int current = 0;
         for (int i = 0; i < (int) std::size (theme::textSizes); ++i)
             if (theme::textSizes[i] == textSize)
-                index = i;
+                current = i;
 
         const auto last = (int) std::size (theme::textSizes) - 1;
-        view.addItem (item ("Larger Text",  KeyPress ('=', ModifierKeys::commandModifier, 0), theme::textSizes[jmin (last, index + 1)], index < last));
-        view.addItem (item ("Smaller Text", KeyPress ('-', ModifierKeys::commandModifier, 0), theme::textSizes[jmax (0, index - 1)], index > 0));
+        view.addItem (item ("Larger Text",  KeyPress ('=', ModifierKeys::commandModifier, 0), theme::textSizes[jmin (last, current + 1)], current < last));
+        view.addItem (item ("Smaller Text", KeyPress ('-', ModifierKeys::commandModifier, 0), theme::textSizes[jmax (0, current - 1)], current > 0));
         view.addItem (item ("Actual Size",  KeyPress ('0', ModifierKeys::commandModifier, 0), 100, textSize != 100));
         return view;
     }

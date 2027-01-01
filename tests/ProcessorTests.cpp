@@ -657,6 +657,138 @@ struct ProcessorTests final : juce::UnitTest
             expect (q.getGainParameter (cornerA).isAutomatable());
             expectEquals (q.getGainParameter (cornerD).getName (64), juce::String ("Gain D"));
         }
+
+        auto set = [] (juce::RangedAudioParameter& param, bool on) { param.setValueNotifyingHost (on ? 1.0f : 0.0f); };
+
+        beginTest ("Mute and Solo: what's heard, smoothed, over an empty corner too, and not while bypassed");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            loadTest (p, cornerA, 0.8f, 0);
+            loadTest (p, cornerB, 0.4f, 0);
+            moveTo (p, 0.5f, 0.5f);         // a quarter of each; C and D pass the 1 through
+            expectWithinAbsoluteError (settle (p), 0.8f, 1.0e-4f);
+
+            set (p.getMuteParameter (cornerC), true);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "muting clicked");
+            expectWithinAbsoluteError (settle (p), 0.55f, 1.0e-4f, "C is out, the others unchanged");
+
+            set (p.getSoloParameter (cornerB), true);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "soloing clicked");
+            expectWithinAbsoluteError (settle (p), 0.4f, 1.0e-4f, "only B, in full");
+            moveTo (p, 0.0f, 0.0f);
+            const auto moving = run (p, 1.0f, 20);
+            expectWithinAbsoluteError (lowest (moving), 0.4f, 1.0e-4f, "the pad doesn't change it");
+            expectWithinAbsoluteError (highest (moving), 0.4f, 1.0e-4f, "the pad doesn't change it");
+            setGain (p, cornerB, 6.0f);
+            expectWithinAbsoluteError (settle (p), 0.4f * juce::Decibels::decibelsToGain (6.0f), 1.0e-3f, "its gain does");
+            setGain (p, cornerB, 0.0f);
+            settle (p);
+            set (p.getSoloParameter (cornerA), true);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "soloing a second clicked");
+            expectWithinAbsoluteError (settle (p), 0.6f, 1.0e-4f, "A and B, half each");
+            set (p.getMixParameter(), true);
+            expectWithinAbsoluteError (settle (p), 1.2f * std::sqrt (0.5f), 1.0e-4f, "by power, when the mix is");
+            set (p.getMixParameter(), false);
+            settle (p);
+            set (p.getMuteParameter (cornerA), true);
+            expectWithinAbsoluteError (settle (p), 0.4f, 1.0e-4f, "Mute beats Solo, and B has it all again");
+            set (p.getMuteParameter (cornerB), true);
+            expectEquals (settle (p), 0.0f, "silent, not just quiet");
+            expectWithinAbsoluteError (run (p, 1.0f, 20, true).back(), 1.0f, 1.0e-5f, "bypassed, all is heard");
+
+            for (int s = 0; s < numSlots; ++s)
+            {
+                set (p.getMuteParameter (s), false);
+                set (p.getSoloParameter (s), false);
+            }
+
+            moveTo (p, 0.5f, 0.5f);
+            expectWithinAbsoluteError (settle (p), 0.8f, 1.0e-4f, "all back");
+
+            // Soloing the corner you're already at changes nothing, on or off.
+            moveTo (p, 0.0f, 1.0f);
+            settle (p);
+
+            for (auto on : { true, false, true })
+            {
+                set (p.getSoloParameter (cornerA), on);
+                const auto same = run (p, 1.0f, 20);
+                expectWithinAbsoluteError (lowest (same), 0.8f, 1.0e-4f, "dipped");
+                expectWithinAbsoluteError (highest (same), 0.8f, 1.0e-4f, "swelled");
+            }
+        }
+
+        beginTest ("Equal power: chosen from the mix, joined smoothly, and no click leaving a corner");
+        {
+            MorpherProcessor p;
+            prepare (p);
+            moveTo (p, 0.5f, 0.5f);
+            expectWithinAbsoluteError (settle (p), 1.0f, 1.0e-5f, "linear to start with");
+            set (p.getMixParameter(), true);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "changing the mix clicked");
+            expectWithinAbsoluteError (settle (p), 2.0f, 1.0e-4f, "four of the same are 6 dB up in the middle");
+
+            for (int s = 0; s < numSlots; ++s)
+            {
+                const auto corner = cornerPosition (s);
+                moveTo (p, corner[0], corner[1]);
+                expectWithinAbsoluteError (settle (p), 1.0f, 1.0e-5f, "each corner is as loud as before");
+            }
+
+            // Leaving A for B at once, with only B heard: the steepest start there is.
+            moveTo (p, 0.0f, 1.0f);
+            for (auto s : { cornerA, cornerC, cornerD })
+                set (p.getMuteParameter (s), true);
+            expectEquals (settle (p), 0.0f);
+            moveTo (p, 1.0f, 1.0f);
+            expect (biggestStep (run (p, 1.0f, 20)) < 0.01f, "leaving a corner clicked");
+        }
+
+        beginTest ("Mute, Solo and the mix are saved, and off in older projects");
+        {
+            MorpherProcessor p;
+            juce::MemoryBlock older, saved;
+            p.getStateInformation (older);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (older.getData(), (int) older.getSize());
+            auto* params = xml->getChildByName ("PARAMETERS");
+            juce::StringArray added { "mix" };
+
+            for (int s = 0; s < numSlots; ++s)
+            {
+                added.add (juce::String ("mute") + cornerName (s));
+                added.add (juce::String ("solo") + cornerName (s));
+            }
+
+            for (const auto& id : added)
+            {
+                auto* child = params->getChildByAttribute ("id", id);
+                expect (child != nullptr, id);
+
+                if (child != nullptr)
+                    params->removeChildElement (child, true);
+            }
+
+            juce::AudioProcessor::copyXmlToBinary (*xml, older);
+
+            set (p.getMuteParameter (cornerA), true);
+            set (p.getSoloParameter (cornerD), true);
+            set (p.getMixParameter(), true);
+            p.getStateInformation (saved);
+
+            MorpherProcessor q;
+            q.setStateInformation (saved.getData(), (int) saved.getSize());
+            expect (q.getSilences() == std::array<Silence, numSlots> { Silence::muted, Silence::notSoloed, Silence::notSoloed, Silence::none });
+            expect (q.isEqualPower());
+
+            q.setStateInformation (older.getData(), (int) older.getSize());
+            expect (q.getSilences() == std::array<Silence, numSlots> {});
+            expect (! q.isEqualPower());
+
+            expectEquals (q.getMuteParameter (cornerB).getName (64), juce::String ("Mute B"));
+            expectEquals (q.getSoloParameter (cornerC).getName (64), juce::String ("Solo C"));
+            expectEquals (q.getMixParameter().getText (1.0f, 64), juce::String ("Equal Power"));
+        }
     }
 };
 
